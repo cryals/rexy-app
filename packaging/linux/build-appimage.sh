@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="1.2.0"
 ARCH="$(uname -m)"
 APPDIR="dist/AppDir"
 
@@ -13,6 +13,8 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/m
 install -m755 target/release/r3x-app "$APPDIR/usr/bin/r3x-app"
 install -m755 target/release/r3x-daemon "$APPDIR/usr/bin/r3x-daemon"
 install -m755 target/release/r3x "$APPDIR/usr/bin/r3x"
+mkdir -p "$APPDIR/usr/bin/cores"
+python3 packaging/fetch-bundled-cores.py --platform linux --out-dir "$APPDIR/usr/bin/cores"
 install -m644 packaging/linux/dev.rexy.r3x.desktop "$APPDIR/dev.rexy.r3x.desktop"
 install -m644 packaging/linux/dev.rexy.r3x.desktop "$APPDIR/usr/share/applications/dev.rexy.r3x.desktop"
 install -m644 ui/assets/icons/shield.svg "$APPDIR/dev.rexy.r3x.svg"

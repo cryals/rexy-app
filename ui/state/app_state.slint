@@ -5,6 +5,8 @@ export struct SubscriptionRow {
     id: string,
     name: string,
     url_masked: string,
+    description_text: string,
+    protocols_summary: string,
     profile_count: int,
     used_text: string,
     total_text: string,
@@ -88,7 +90,10 @@ export struct CoreRow {
     license: string,
     install_status: string,
     is_installed: bool,
+    is_bundled: bool,
     is_preferred: bool,
+    can_auto_download: bool,
+    is_installing: bool,
     platforms_text: string,
     protocols_count: int,
     binary_path: string,
@@ -99,19 +104,26 @@ export global R3xAppState {
     // Navigation: 0=Home, 1=Subscriptions, 2=Servers, 3=Routing, 4=Connections, 5=Diagnostics, 6=CoreManager, 7=Settings
     in-out property <int> current_nav: 0;
     in-out property <bool> drawer_collapsed: false;
-    in-out property <string> app_version: "v0.1.0";
+    in-out property <string> app_version: "v1.2.0";
+    in-out property <length> safe_area_top: 0px;
+    in-out property <length> safe_area_bottom: 0px;
+    in-out property <length> ime_bottom: 0px;
 
-    // Onboarding
+    // Onboarding & Startup Core Selection (0=Auto, 1=Xray, 2=sing-box, 3=Mihomo)
     in-out property <bool> show_onboarding: false;
     in-out property <int> onboarding_step: 0;
+    in-out property <int> startup_core_choice: 0;
 
-    // Active modal identifier: "", "quick_settings", "add_subscription", "import_uri", "manual_profile", "add_rule", "backup_restore", "report_preview", "about"
+    // Active modal identifier: "", "quick_settings", "add_subscription", "import_uri", "manual_profile", "add_rule", "install_core_local", "report_preview"
     in-out property <string> active_modal: "";
 
-    // Modal form fields
+    // Modal form fields & feedback
+    in-out property <bool> form_submitting: false;
     in-out property <string> form_sub_name: "";
     in-out property <string> form_sub_url: "";
+    in-out property <string> form_sub_error: "";
     in-out property <string> form_import_text: "";
+    in-out property <string> form_import_error: "";
     in-out property <string> form_profile_name: "";
     in-out property <int> form_profile_proto_idx: 0;
     in-out property <string> form_profile_host: "";
@@ -122,10 +134,10 @@ export global R3xAppState {
     in-out property <int> form_rule_type_idx: 0;
     in-out property <string> form_rule_value: "";
     in-out property <int> form_rule_action_idx: 0;
+    in-out property <string> form_core_file_path: "";
 
-    // Localization: 0=English, 1=Russian
-    in-out property <int> language_index: 0;
-    out property <bool> is_ru: root.language_index == 1;
+    // Localization: "system", "en", "ru", "uk", "be", "kk", or custom overlay code
+    in-out property <string> language_code: "system";
 
     // Theme & Appearance
     in-out property <int> theme_mode_index: 2;
@@ -142,6 +154,8 @@ export global R3xAppState {
     in-out property <string> hero_subtitle: "Import a subscription or add a profile to begin";
     in-out property <string> error_code: "";
     in-out property <string> error_message: "";
+    in-out property <string> missing_core_id: "";
+    in-out property <bool> show_proxy_switch_hint: false;
 
     // Selected server summary
     in-out property <bool> has_selected_server: false;
@@ -229,7 +243,25 @@ export global R3xAppState {
     // Core Manager
     in-out property <[CoreRow]> cores: [];
     in-out property <string> selected_core_id: "xray";
+    in-out property <CoreRow> selected_core: {
+        id: "xray",
+        name: "Xray-core",
+        version: "26.2.6",
+        license: "MPL-2.0",
+        install_status: "Built-in",
+        is_installed: true,
+        is_bundled: true,
+        is_preferred: false,
+        can_auto_download: true,
+        is_installing: false,
+        platforms_text: "Windows, Linux, Android",
+        protocols_count: 11,
+        binary_path: "Bundled",
+        limitations: "",
+    };
     in-out property <string> global_core_pref_label: "Auto (Smart Core Selector)";
+    in-out property <bool> core_install_busy: false;
+    in-out property <string> core_install_status: "";
 
     // Settings
     in-out property <int> settings_category: 0;
@@ -260,6 +292,7 @@ export global R3xAppState {
     callback nav_selected(index: int);
     callback complete_onboarding();
     callback skip_onboarding();
+    callback apply_startup_core_choice(choice: int);
     callback open_modal(modal_id: string);
     callback close_modal();
     callback dismiss_snackbar();
@@ -273,6 +306,9 @@ export global R3xAppState {
     callback copy_ip_clicked();
     callback refresh_ip_clicked();
     callback open_diagnostics_clicked();
+    callback open_connections_clicked();
+    callback paste_into_sub_url();
+    callback paste_into_import_uri();
 
     // Subscriptions & profiles
     callback submit_add_subscription(name: string, url: string);
@@ -300,6 +336,7 @@ export global R3xAppState {
 
     // Connections
     callback clear_connection_history();
+    callback connections_search_changed(query: string);
 
     // Diagnostics & Monitoring & Logs
     callback set_monitoring_range(idx: int);
@@ -315,10 +352,16 @@ export global R3xAppState {
     callback set_preferred_core(id: string);
     callback reset_core_auto();
     callback verify_cores_clicked();
+    callback install_core(id: string);
+    callback uninstall_core(id: string);
+    callback install_core_from_file(id: string, path: string);
+    callback install_recommended_cores();
+    callback open_core_manager_for(id: string);
+    callback switch_to_proxy_and_retry();
 
     // Settings & Data
     callback theme_selected(index: int);
-    callback language_selected(index: int);
+    callback language_selected(code: string);
     callback reduced_motion_toggled(enabled: bool);
     callback interface_mode_toggled(advanced: bool);
     callback apply_custom_accent(hex: string);

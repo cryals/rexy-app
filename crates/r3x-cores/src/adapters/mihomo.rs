@@ -422,8 +422,10 @@ impl CoreAdapter for MihomoAdapter {
             );
 
             let mut tun = Mapping::new();
-            let tun_enabled = matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed);
-            tun.insert(Value::String("enable".to_owned()), Value::Bool(tun_enabled));
+            let use_tun = !cfg!(target_os = "android")
+                && ctx.tun_fd.is_none()
+                && matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed);
+            tun.insert(Value::String("enable".to_owned()), Value::Bool(use_tun));
             tun.insert(
                 Value::String("stack".to_owned()),
                 Value::String("mixed".to_owned()),
@@ -432,10 +434,7 @@ impl CoreAdapter for MihomoAdapter {
                 Value::String("device".to_owned()),
                 Value::String(ctx.tun_interface_name.clone()),
             );
-            tun.insert(
-                Value::String("auto-route".to_owned()),
-                Value::Bool(tun_enabled),
-            );
+            tun.insert(Value::String("auto-route".to_owned()), Value::Bool(use_tun));
             root.insert(Value::String("tun".to_owned()), Value::Mapping(tun));
 
             let mut dns = Mapping::new();
@@ -484,7 +483,10 @@ impl CoreAdapter for MihomoAdapter {
                 config_contents: yaml,
                 local_http_port: Some(ctx.mixed_port),
                 local_socks_port: Some(ctx.mixed_port),
-                tun_interface_name: if tun_enabled {
+                tun_interface_name: if matches!(
+                    ctx.mode,
+                    ConnectionMode::Tun | ConnectionMode::Mixed
+                ) {
                     Some(ctx.tun_interface_name.clone())
                 } else {
                     None

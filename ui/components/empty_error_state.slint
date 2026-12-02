@@ -12,6 +12,8 @@ export component EmptyStateView {
 
     callback action_clicked();
 
+    vertical_stretch: 0;
+
     Rectangle {
         background: R3xPalette.surface_container_low;
         border_radius: R3xMetrics.radius_hero;
@@ -45,6 +47,7 @@ export component EmptyStateView {
                 style: R3xTypography.title_large;
                 color: R3xPalette.on_surface;
                 horizontal_alignment: center;
+                wrap: word_wrap;
             }
 
             if root.description != "" : MaterialText {
@@ -72,18 +75,28 @@ export component ErrorStateView {
     in property <string> code;
     in property <string> title;
     in property <string> message;
+    in property <string> primary_label: "";
     in property <string> retry_label: "Retry";
     in property <string> secondary_label: "Open diagnostics";
+    in property <bool> is_desktop: true;
 
+    callback primary_clicked();
     callback retry_clicked();
     callback secondary_clicked();
 
+    min_width: 0px;
+    vertical_stretch: 0;
+
     Rectangle {
+        width: 100%;
         background: R3xPalette.error_container;
         border_radius: R3xMetrics.radius_hero;
+        clip: true;
 
         VerticalLayout {
-            padding: R3xMetrics.space_xl;
+            width: 100%;
+            alignment: start;
+            padding: root.is_desktop ? R3xMetrics.space_xl : R3xMetrics.space_lg;
             spacing: R3xMetrics.space_md;
 
             HorizontalLayout {
@@ -98,41 +111,87 @@ export component ErrorStateView {
                 }
 
                 VerticalLayout {
+                    min_width: 0px;
                     spacing: R3xMetrics.space_xs;
                     horizontal_stretch: 1;
 
                     MaterialText {
+                        min_width: 0px;
                         text: root.title;
                         style: R3xTypography.title_medium;
                         color: R3xPalette.on_error_container;
+                        wrap: word_wrap;
                     }
 
                     if root.code != "" : MaterialText {
+                        min_width: 0px;
                         text: root.code;
                         style: R3xTypography.mono_sm;
                         color: R3xPalette.on_error_container;
+                        overflow: elide;
                     }
                 }
             }
 
             MaterialText {
+                min_width: 0px;
                 text: root.message;
                 style: R3xTypography.body_medium;
                 color: R3xPalette.on_error_container;
                 wrap: word_wrap;
             }
 
-            HorizontalLayout {
+            if root.is_desktop : HorizontalLayout {
+                vertical_stretch: 0;
+                alignment: start;
                 spacing: R3xMetrics.space_sm;
 
-                if root.retry_label != "" : FilledButton {
+                if root.primary_label != "" : FilledButton {
+                    height: 40px;
+                    text: root.primary_label;
+                    clicked => { root.primary_clicked(); }
+                }
+
+                if root.retry_label != "" : TonalButton {
+                    height: 40px;
                     text: root.retry_label;
                     clicked => { root.retry_clicked(); }
                 }
 
                 if root.secondary_label != "" : TonalButton {
+                    height: 40px;
                     text: root.secondary_label;
                     clicked => { root.secondary_clicked(); }
+                }
+            }
+
+            if !root.is_desktop : VerticalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_sm;
+
+                if root.primary_label != "" : FilledButton {
+                    height: 40px;
+                    text: root.primary_label;
+                    clicked => { root.primary_clicked(); }
+                }
+
+                HorizontalLayout {
+                    vertical_stretch: 0;
+                    spacing: R3xMetrics.space_sm;
+
+                    if root.retry_label != "" : TonalButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: root.retry_label;
+                        clicked => { root.retry_clicked(); }
+                    }
+
+                    if root.secondary_label != "" : TonalButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: root.secondary_label;
+                        clicked => { root.secondary_clicked(); }
+                    }
                 }
             }
         }

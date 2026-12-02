@@ -2,6 +2,7 @@ import { CircularProgressIndicator } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics, R3xMotion } from "../tokens/metrics.slint";
 import { R3xIcons } from "../tokens/icons.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 
 export enum HeroState {
     disconnected,
@@ -22,9 +23,9 @@ export component ConnectionHeroButton {
     width: root.size;
     height: root.size;
     accessible-role: button;
-    accessible-label: root.state == HeroState.connected ? "Disconnect"
-        : root.state == HeroState.busy ? "Cancel connection"
-        : "Connect";
+    accessible-label: root.state == HeroState.connected ? R3xI18n.t("common.disconnect")
+        : root.state == HeroState.busy ? R3xI18n.t("common.cancel_connect")
+        : R3xI18n.t("common.connect");
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
 

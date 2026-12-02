@@ -22,7 +22,7 @@
     "supports_stats": true,
     "supports_dns": true
   },
-  "limitations": ["Dedicated Shadowsocks AEAD & 2022 implementation (Wave 3)."],
+  "limitations": ["Dedicated Shadowsocks AEAD and 2022 implementation."],
   "integration_type": "external_binary",
   "changelog_summary": "Fast Rust Shadowsocks AEAD and Shadowsocks-2022 client."
 }

@@ -2,15 +2,17 @@ import { MaterialWindowAdapter } from "@material";
 import { R3xPalette, R3xThemeMode } from "tokens/palette.slint";
 import { R3xMetrics } from "tokens/metrics.slint";
 import { R3xAppState } from "state/app_state.slint";
+import { R3xI18n } from "tokens/i18n.slint";
 import { R3xThemeController } from "themes/theme_controller.slint";
 import { R3xAppShell } from "layouts/app_shell.slint";
 
-export { MaterialWindowAdapter, R3xPalette, R3xMetrics, R3xAppState, R3xThemeController }
+export { MaterialWindowAdapter, R3xPalette, R3xMetrics, R3xAppState, R3xI18n, R3xThemeController }
 
 export component MainWindow inherits Window {
     in property <bool> disable_hover;
 
-    title: "R3X — Many cores. One experience.";
+    title: "R3X — " + R3xI18n.t("app.tagline");
+    icon: @image-url("assets/icons/r3x_logo.png");
     background: R3xPalette.surface;
     preferred-width: 1280px;
     preferred-height: 820px;
@@ -28,6 +30,7 @@ export component MainWindow inherits Window {
     R3xAppShell {
         width: 100%;
         height: 100%;
-        is_desktop: root.width >= R3xMetrics.expanded_min;
+        is_desktop: root.width >= R3xMetrics.desktop_min;
+        is_expanded: root.width >= R3xMetrics.expanded_min;
     }
 }

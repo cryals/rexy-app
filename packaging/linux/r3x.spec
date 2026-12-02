@@ -1,5 +1,5 @@
 Name:           r3x
-Version:        0.1.0
+Version:        1.2.0
 Release:        1%{?dist}
 Summary:        R3X (Rexy) Universal Multi-Core VPN & Proxy Client
 License:        GPL-3.0-only

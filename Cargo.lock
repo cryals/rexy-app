@@ -4650,12 +4650,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "r3x-app"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
+ "arboard",
  "chrono",
  "i-slint-backend-testing",
  "ipnet",
  "jni 0.21.1",
+ "parking_lot 0.13.0",
  "r3x-cores",
  "r3x-diagnostics",
  "r3x-domain",
@@ -4664,20 +4666,23 @@ dependencies = [
  "r3x-profiles",
  "r3x-security",
  "r3x-storage",
+ "reqwest",
  "rustls",
  "serde_json",
  "slint",
  "slint-build",
+ "sys-locale",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "winresource",
 ]
 
 [[package]]
 name = "r3x-cli"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -4697,28 +4702,35 @@ dependencies = [
 
 [[package]]
 name = "r3x-cores"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
+ "flate2",
+ "libc",
  "parking_lot 0.13.0",
  "r3x-domain",
  "r3x-engine",
  "r3x-security",
  "r3x-storage",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sysinfo",
+ "tar",
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "uuid",
+ "webpki-roots",
  "zip",
 ]
 
 [[package]]
 name = "r3x-daemon"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "r3x-cores",
  "r3x-domain",
@@ -4737,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-diagnostics"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "criterion",
@@ -4756,13 +4768,15 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "r3x-domain"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "ipnet",
@@ -4775,7 +4789,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-engine"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -4790,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-ipc"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "interprocess",
  "r3x-domain",
@@ -4805,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-network"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -4821,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-profiles"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "chrono",
@@ -4841,11 +4855,12 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "r3x-security"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "base64",
@@ -4869,7 +4884,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-storage"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "directories",
@@ -6932,6 +6947,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7535,6 +7559,16 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

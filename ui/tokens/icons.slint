@@ -47,6 +47,7 @@ export global R3xIcons {
     out property <image> signal_cellular_alt: @image-url("../assets/icons/signal_cellular_alt.svg");
     out property <image> speed: @image-url("../assets/icons/speed.svg");
     out property <image> star: @image-url("../assets/icons/star.svg");
+    out property <image> star_outline: @image-url("../assets/icons/star_outline.svg");
     out property <image> storage: @image-url("../assets/icons/storage.svg");
     out property <image> support_agent: @image-url("../assets/icons/support_agent.svg");
     out property <image> terminal: @image-url("../assets/icons/terminal.svg");
@@ -74,6 +75,24 @@ export global R3xFlags {
     out property <image> ca: @image-url("../assets/flags/ca.svg");
     out property <image> tr: @image-url("../assets/flags/tr.svg");
     out property <image> hk: @image-url("../assets/flags/hk.svg");
+    out property <image> eg: @image-url("../assets/flags/eg.svg");
+    out property <image> at: @image-url("../assets/flags/at.svg");
+    out property <image> cz: @image-url("../assets/flags/cz.svg");
+    out property <image> it: @image-url("../assets/flags/it.svg");
+    out property <image> es: @image-url("../assets/flags/es.svg");
+    out property <image> ae: @image-url("../assets/flags/ae.svg");
+    out property <image> kz: @image-url("../assets/flags/kz.svg");
+    out property <image> au: @image-url("../assets/flags/au.svg");
+    out property <image> kr: @image-url("../assets/flags/kr.svg");
+    out property <image> br: @image-url("../assets/flags/br.svg");
+    out property <image> in_flag: @image-url("../assets/flags/in.svg");
+    out property <image> no: @image-url("../assets/flags/no.svg");
+    out property <image> dk: @image-url("../assets/flags/dk.svg");
+    out property <image> be: @image-url("../assets/flags/be.svg");
+    out property <image> lv: @image-url("../assets/flags/lv.svg");
+    out property <image> lt: @image-url("../assets/flags/lt.svg");
+    out property <image> ee: @image-url("../assets/flags/ee.svg");
+    out property <image> ir: @image-url("../assets/flags/ir.svg");
     out property <image> xx: @image-url("../assets/flags/xx.svg");
 
     pure public function by_code(code: string) -> image {
@@ -93,6 +112,24 @@ export global R3xFlags {
         if code == "CA" || code == "ca" { return root.ca; }
         if code == "TR" || code == "tr" { return root.tr; }
         if code == "HK" || code == "hk" { return root.hk; }
+        if code == "EG" || code == "eg" { return root.eg; }
+        if code == "AT" || code == "at" { return root.at; }
+        if code == "CZ" || code == "cz" { return root.cz; }
+        if code == "IT" || code == "it" { return root.it; }
+        if code == "ES" || code == "es" { return root.es; }
+        if code == "AE" || code == "ae" { return root.ae; }
+        if code == "KZ" || code == "kz" { return root.kz; }
+        if code == "AU" || code == "au" { return root.au; }
+        if code == "KR" || code == "kr" { return root.kr; }
+        if code == "BR" || code == "br" { return root.br; }
+        if code == "IN" || code == "in" { return root.in_flag; }
+        if code == "NO" || code == "no" { return root.no; }
+        if code == "DK" || code == "dk" { return root.dk; }
+        if code == "BE" || code == "be" { return root.be; }
+        if code == "LV" || code == "lv" { return root.lv; }
+        if code == "LT" || code == "lt" { return root.lt; }
+        if code == "EE" || code == "ee" { return root.ee; }
+        if code == "IR" || code == "ir" { return root.ir; }
         return root.xx;
     }
 }

@@ -123,7 +123,8 @@ impl Hysteria2Adapter {
         );
         root.insert(Value::String("http".to_owned()), Value::Mapping(http));
 
-        if matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed) {
+        let use_bridged_tun = cfg!(target_os = "android") || ctx.tun_fd.is_some();
+        if !use_bridged_tun && matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed) {
             let mut tun = Mapping::new();
             tun.insert(
                 Value::String("name".to_owned()),

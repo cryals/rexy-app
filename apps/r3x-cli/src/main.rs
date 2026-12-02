@@ -195,7 +195,8 @@ fn build_baseline_diagnostics(paths: &AppPaths) -> Result<DiagnosticReport, R3xE
         let db = R3xDatabase::open_with_recovery(&paths.db_path)?.db;
         db.load_settings()?
     };
-    let core_mgr = CoreManager::new(paths.cores_dir.clone(), None);
+    let core_mgr = CoreManager::new(paths.cores_dir.clone(), None)
+        .with_bundled_dir(CoreManager::discover_default_bundled_dir());
     let installed = core_mgr.discover_installed();
     let tun = check_tun_capability();
     let proxy_backend = create_platform_proxy_backend();
@@ -527,7 +528,8 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Cores(cmd) => {
-            let core_mgr = CoreManager::new(paths.cores_dir.clone(), None);
+            let core_mgr = CoreManager::new(paths.cores_dir.clone(), None)
+                .with_bundled_dir(CoreManager::discover_default_bundled_dir());
             let installed = core_mgr.discover_installed();
             let manifests = default_core_manifests()?;
             match cmd.sub {
@@ -539,6 +541,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                         manifest_version: String,
                         license: String,
                         installed: bool,
+                        bundled: bool,
                         installed_version: Option<String>,
                     }
                     let rows: Vec<CoreRow> = manifests
@@ -551,6 +554,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                                 manifest_version: m.version,
                                 license: m.license,
                                 installed: inst.is_some(),
+                                bundled: inst.is_some_and(|r| r.is_bundled),
                                 installed_version: inst.map(|r| r.version.clone()),
                             }
                         })
@@ -563,7 +567,9 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                                 r.name,
                                 r.manifest_version,
                                 r.license,
-                                if r.installed {
+                                if r.bundled {
+                                    "bundled"
+                                } else if r.installed {
                                     "installed"
                                 } else {
                                     "available"

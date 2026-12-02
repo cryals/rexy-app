@@ -8,7 +8,7 @@ Built natively in Slint 1.19 atop `@material` (`material-1.1.0/`) without modify
   - **Warm Light:** Surface `#FCF8FD`, Containers `#F5F1F6` / `#EFEBF0` / `#E9E5EA` / `#E4E0E5`, Primary `#4A4459`.
   - **AMOLED Dark:** Pure `#000000` background/surface with elevated `#0C0C0E` / `#121215` / `#1B1A1E` / `#26252A` cards so hierarchy stays clear on OLED panels.
   - **Semantic Status Roles:** `success` (`#95D8AB` dark / `#1E6F3D` light), `warning` (`#F4BE76` dark / `#8C5400` light), `error` (`MaterialPalette.error`), `download` (`#8FD5C5`), `upload` (`#C2B9E3`).
-  - **Custom Accent:** Configurable `#RRGGBB` hex persisted in SQLite and applied dynamically through `R3xThemeController` + `MaterialPalette.schemes`.
+  - **Custom Accent & Key-Based i18n:** Configurable `#RRGGBB` hex persisted in SQLite with luminance-aware `on_primary` contrast (`#7C4DFF`, etc.) applied dynamically through `R3xThemeController` + `MaterialPalette.schemes`; key-based localization (`src/i18n.rs`, `resources/i18n/{en,ru,uk,be,kk}.json`, `<data_dir>/locales/<code>.json`) bound via `R3xI18n.t(key)`.
 - **Shape & Spacing (`metrics.slint`):**
   - 4px base grid (`4 / 8 / 12 / 16 / 24 / 32px`).
   - Corner hierarchy: `28px` hero cards (`radius_hero`), `24px` metric cards (`radius_xl`), `16px` inputs (`radius_md`), `8px` inner segmented seams (`radius_inner`), `9999px` full pill buttons/chips (`radius_full`).

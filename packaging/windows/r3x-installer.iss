@@ -1,5 +1,5 @@
 #define MyAppName "R3X"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "R3X Contributors"
 #define MyAppURL "https://github.com/cryals/rexy-app"
 #define MyAppExeName "r3x-app.exe"
@@ -29,6 +29,7 @@ Source: "..\..\dist\r3x.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\resources\core-manifests\*"; DestDir: "{app}\core-manifests"; Flags: ignoreversion recursesubdirs
+Source: "..\..\dist\cores\*"; DestDir: "{app}\cores"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

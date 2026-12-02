@@ -3,6 +3,7 @@ import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons } from "../tokens/icons.slint";
+import { R3xAppState } from "../state/app_state.slint";
 
 export component ExpressiveModal {
     in property <string> title;
@@ -35,52 +36,69 @@ export component ExpressiveModal {
         y: 0px;
         width: 100%;
         height: 100%;
-        alignment: center;
-        padding: R3xMetrics.space_lg;
+        alignment: (!root.is_desktop && R3xAppState.ime_bottom > 0px) ? start : center;
+        padding_left: R3xMetrics.space_lg;
+        padding_right: R3xMetrics.space_lg;
+        padding_top: max(R3xMetrics.space_lg, R3xAppState.safe_area_top + 8px);
+        padding_bottom: max(R3xMetrics.space_lg, R3xAppState.safe_area_bottom + R3xAppState.ime_bottom + 8px);
 
         HorizontalLayout {
             alignment: center;
 
-            TouchArea {
-                // Absorb pointer events inside dialog card
-                width: min(root.width - 32px, root.is_desktop ? root.max_dialog_width : 520px);
+            dialog_box := Rectangle {
+                width: min(parent.width, root.is_desktop ? root.max_dialog_width : 520px);
+                height: dialog_box_layout.preferred_height;
+                background: R3xPalette.surface_container_high;
+                border_radius: R3xMetrics.radius_hero;
+                border_width: 1px;
+                border_color: R3xPalette.outline_variant;
+                clip: true;
 
-                Rectangle {
+                // Absorb background taps without blocking inner buttons or text inputs
+                TouchArea {}
+
+                dialog_box_layout := VerticalLayout {
                     width: 100%;
-                    background: R3xPalette.surface_container_high;
-                    border_radius: R3xMetrics.radius_hero;
-                    border_width: 1px;
-                    border_color: R3xPalette.outline_variant;
-                    clip: true;
+                    alignment: start;
+                    padding: root.is_desktop ? R3xMetrics.space_xl : R3xMetrics.space_lg;
+                    spacing: R3xMetrics.space_md;
 
-                    VerticalLayout {
-                        padding: R3xMetrics.space_xl;
-                        spacing: R3xMetrics.space_lg;
+                    HorizontalLayout {
+                        vertical_stretch: 0;
+                        alignment: space_between;
+                        spacing: R3xMetrics.space_md;
 
-                        HorizontalLayout {
-                            alignment: space_between;
-                            spacing: R3xMetrics.space_md;
-
-                            MaterialText {
-                                text: root.title;
-                                style: R3xTypography.headline_sm;
-                                color: R3xPalette.on_surface;
-                                vertical_alignment: center;
-                            }
-
-                            IconButton {
-                                icon: R3xIcons.close;
-                                tooltip: "Close";
-                                clicked => { root.close_requested(); }
-                            }
+                        MaterialText {
+                            min_width: 0px;
+                            text: root.title;
+                            style: R3xTypography.headline_sm;
+                            color: R3xPalette.on_surface;
+                            vertical_alignment: center;
+                            wrap: word_wrap;
+                            horizontal_stretch: 1;
                         }
 
-                        ScrollView {
-                            max_height: 560px;
-                            VerticalLayout {
-                                spacing: R3xMetrics.space_md;
-                                @children
-                            }
+                        IconButton {
+                            icon: R3xIcons.close;
+                            clicked => { root.close_requested(); }
+                        }
+                    }
+
+                    modal_scroll := ScrollView {
+                        height: min(
+                            modal_content.preferred_height,
+                            max(120px, root.height - R3xAppState.safe_area_top - R3xAppState.safe_area_bottom - R3xAppState.ime_bottom - 140px)
+                        );
+                        vertical_stretch: 0;
+                        horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                        content_height: modal_content.preferred_height;
+                        content_width: modal_scroll.visible_width;
+
+                        modal_content := VerticalLayout {
+                            width: modal_scroll.visible_width;
+                            alignment: start;
+                            spacing: R3xMetrics.space_md;
+                            @children
                         }
                     }
                 }

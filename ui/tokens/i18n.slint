@@ -1,0 +1,9 @@
+export global R3xI18n {
+    in-out property <int> rev: 0;
+    in-out property <string> locale: "en";
+    pure callback lookup(rev: int, key: string) -> string;
+
+    pure public function t(key: string) -> string {
+        return root.lookup(root.rev, key);
+    }
+}

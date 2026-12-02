@@ -22,7 +22,7 @@
     "supports_stats": true,
     "supports_dns": true
   },
-  "limitations": ["TCP SOCKS5 anonymity onion router only; UDP unsupported (Wave 3)."],
+  "limitations": ["TCP SOCKS5 anonymity onion router only; UDP unsupported."],
   "integration_type": "external_binary",
   "changelog_summary": "Onion routing integration via local Tor SOCKS5 / ControlPort."
 }

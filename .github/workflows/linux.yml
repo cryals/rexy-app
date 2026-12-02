@@ -53,6 +53,8 @@ jobs:
           appstreamcli validate --no-net packaging/linux/dev.rexy.r3x.metainfo.xml
 
       - name: Build .deb and AppDir/AppImage packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x packaging/linux/build-deb.sh packaging/linux/build-appimage.sh
           ./packaging/linux/build-deb.sh

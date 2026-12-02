@@ -45,6 +45,8 @@ jobs:
 
       - name: Build portable ZIP, SBOM & SHA-256 checksums
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .\packaging\windows\package-portable.ps1 -DistDir dist
 
       - name: Smoke-check CLI JSON output
@@ -67,8 +69,8 @@ jobs:
         with:
           name: r3x-windows-x86_64
           path: |
-            dist/r3x-0.1.0-windows-x86_64-portable.zip
-            dist/r3x-0.1.0-windows-x86_64-setup.exe
+            dist/r3x-1.2.0-windows-x86_64-portable.zip
+            dist/r3x-1.2.0-windows-x86_64-setup.exe
             dist/r3x-sbom.cdx.json
             dist/SHA256SUMS.txt
           if-no-files-found: warn

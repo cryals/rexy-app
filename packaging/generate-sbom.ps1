@@ -40,7 +40,7 @@ sbom = {
         "component": {
             "type": "application",
             "name": "r3x-app",
-            "version": "0.1.0",
+            "version": "1.2.0",
         },
     },
     "components": components,

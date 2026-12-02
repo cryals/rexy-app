@@ -36,17 +36,24 @@ export component R3xTextField {
     callback accepted();
     callback edited(value: string);
 
+    vertical_stretch: 0;
+    min_width: 0px;
+
     VerticalLayout {
+        width: 100%;
         spacing: 6px;
 
         if root.label != "" : MaterialText {
+            min_width: 0px;
             text: root.label;
             style: R3xTypography.label_medium;
             color: R3xPalette.on_surface_variant;
+            wrap: word_wrap;
         }
 
         Rectangle {
-            min_height: 46px;
+            height: 46px;
+            vertical_stretch: 0;
             background: R3xPalette.surface_container_lowest;
             border_radius: R3xMetrics.radius_md;
             border_width: input.has_focus ? 2px : 1px;
@@ -63,7 +70,7 @@ export component R3xTextField {
                     min_height: 24px;
                     clip: true;
 
-                    if root.text == "" && root.placeholder != "" : MaterialText {
+                    if root.text == "" && !input.has-focus && root.placeholder != "" : MaterialText {
                         width: 100%;
                         height: 100%;
                         text: root.placeholder;
@@ -97,15 +104,21 @@ export component R3xTextField {
 export component R3xFilterChip {
     in property <string> label;
     in property <bool> selected: false;
+    in property <bool> stretch: false;
 
     callback clicked();
 
-    min_height: 36px;
+    height: 36px;
+    horizontal_stretch: root.stretch ? 1 : 0;
+    vertical_stretch: 0;
+    min_width: root.stretch ? 0px : chip_layout.preferred_width;
     accessible-role: checkbox;
     accessible-label: root.label;
     accessible-checked: root.selected;
 
     Rectangle {
+        width: 100%;
+        height: 100%;
         background: root.selected ? R3xPalette.secondary_container : R3xPalette.surface_container;
         border_radius: R3xMetrics.radius_full;
         border_width: root.selected ? 0px : 1px;
@@ -117,27 +130,29 @@ export component R3xFilterChip {
             height: 100%;
             color: root.selected ? R3xPalette.on_secondary_container : R3xPalette.on_surface;
 
-            HorizontalLayout {
-                padding_left: R3xMetrics.space_md;
-                padding_right: R3xMetrics.space_md;
-                spacing: 6px;
+            chip_layout := HorizontalLayout {
+                padding_left: root.stretch ? R3xMetrics.space_xs : R3xMetrics.space_md;
+                padding_right: root.stretch ? R3xMetrics.space_xs : R3xMetrics.space_md;
+                spacing: 4px;
                 alignment: center;
 
                 if root.selected : VerticalLayout {
                     alignment: center;
                     Image {
-                        width: 16px;
-                        height: 16px;
+                        width: 14px;
+                        height: 14px;
                         source: R3xIcons.check;
                         colorize: R3xPalette.on_secondary_container;
                     }
                 }
 
                 MaterialText {
+                    min_width: 0px;
                     text: root.label;
-                    style: R3xTypography.label_large;
+                    style: root.stretch ? R3xTypography.label_medium : R3xTypography.label_large;
                     color: root.selected ? R3xPalette.on_secondary_container : R3xPalette.on_surface_variant;
                     vertical_alignment: center;
+                    overflow: elide;
                 }
             }
 
@@ -162,17 +177,20 @@ export component R3xSwitchRow inherits StackedListItem {
         spacing: R3xMetrics.space_md;
 
         VerticalLayout {
+            min_width: 0px;
             horizontal_stretch: 1;
             alignment: center;
             spacing: 2px;
 
             MaterialText {
+                min_width: 0px;
                 text: root.title;
                 style: R3xTypography.body_large;
                 color: R3xPalette.on_surface;
                 wrap: word_wrap;
             }
             if root.subtitle != "" : MaterialText {
+                min_width: 0px;
                 text: root.subtitle;
                 style: R3xTypography.body_sm;
                 color: R3xPalette.on_surface_variant;
@@ -195,24 +213,30 @@ export component R3xKeyValueRow {
     in property <string> value;
     in property <bool> monospace: false;
 
+    min_width: 0px;
+    vertical_stretch: 0;
+
     HorizontalLayout {
         alignment: space_between;
         spacing: R3xMetrics.space_md;
         min_height: 28px;
 
         MaterialText {
+            min_width: 0px;
             text: root.label;
             style: R3xTypography.body_sm;
             color: R3xPalette.on_surface_variant;
             vertical_alignment: center;
         }
         MaterialText {
+            min_width: 0px;
+            horizontal_stretch: 1;
             text: root.value;
             style: root.monospace ? R3xTypography.mono_sm : R3xTypography.label_large;
             color: R3xPalette.on_surface;
             vertical_alignment: center;
             horizontal_alignment: right;
-            wrap: word_wrap;
+            overflow: elide;
         }
     }
 }

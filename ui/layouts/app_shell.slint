@@ -4,12 +4,13 @@ import { R3xMetrics, R3xMotion } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons } from "../tokens/icons.slint";
 import { R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { CompactTag, StatusTone } from "../components/status_badge.slint";
-import { StackPosition } from "../components/stacked_list.slint";
+import { StackedListItem, StackPosition } from "../components/stacked_list.slint";
 import { HeroState } from "../components/connection_hero_button.slint";
 import { ConnectedSegmentedGroup } from "../components/connected_button_group.slint";
 import { ExpressiveModal } from "../components/modal_sheet.slint";
-import { R3xFilterChip, R3xSwitchRow, R3xTextField } from "../components/input_fields.slint";
+import { R3xSwitchRow, R3xTextField } from "../components/input_fields.slint";
 import { HomeScreen } from "../screens/home_screen.slint";
 import { OnboardingScreen } from "../screens/onboarding_screen.slint";
 import { SubscriptionsScreen } from "../screens/subscriptions_screen.slint";
@@ -28,7 +29,8 @@ component DrawerDestination {
 
     callback clicked();
 
-    min_height: 48px;
+    height: 48px;
+    vertical_stretch: 0;
     accessible-role: tab;
     accessible-label: root.label;
     accessible-item-selectable: true;
@@ -43,7 +45,6 @@ component DrawerDestination {
             width: 100%;
             height: 100%;
             color: root.selected ? R3xPalette.on_secondary_container : R3xPalette.on_surface;
-            tooltip: root.collapsed ? root.label : "";
 
             HorizontalLayout {
                 padding_left: root.collapsed ? 0px : R3xMetrics.space_lg;
@@ -83,7 +84,8 @@ component MobileNavDestination {
 
     horizontal_stretch: 1;
     min_width: 64px;
-    min_height: 48px;
+    height: 64px;
+    vertical_stretch: 0;
     accessible-role: tab;
     accessible-label: root.label;
     accessible-item-selectable: true;
@@ -101,14 +103,14 @@ component MobileNavDestination {
             HorizontalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 64px;
-                    height: 32px;
+                    width: 56px;
+                    height: 30px;
                     border_radius: R3xMetrics.radius_full;
                     background: root.selected ? R3xPalette.secondary_container : transparent;
 
                     Image {
-                        width: 22px;
-                        height: 22px;
+                        width: 20px;
+                        height: 20px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                         source: root.icon;
@@ -129,6 +131,8 @@ component MobileNavDestination {
 
 export component R3xAppShell {
     in property <bool> is_desktop: true;
+    in property <bool> is_expanded: true;
+    property <bool> effective_collapsed: R3xAppState.drawer_collapsed || !root.is_expanded;
 
     // Onboarding Flow Gate
     if R3xAppState.show_onboarding : OnboardingScreen {
@@ -148,7 +152,7 @@ export component R3xAppShell {
 
         // Desktop Left Navigation Drawer / Collapsible Rail
         if root.is_desktop : Rectangle {
-            width: R3xAppState.drawer_collapsed ? R3xMetrics.rail_width : R3xMetrics.drawer_width;
+            width: root.effective_collapsed ? R3xMetrics.rail_width : R3xMetrics.drawer_width;
             background: R3xPalette.surface_container_low;
 
             animate width {
@@ -169,13 +173,15 @@ export component R3xAppShell {
                 alignment: space_between;
 
                 VerticalLayout {
+                    alignment: start;
                     spacing: R3xMetrics.space_lg;
 
                     HorizontalLayout {
-                        alignment: R3xAppState.drawer_collapsed ? center : space_between;
-                        padding_left: R3xAppState.drawer_collapsed ? 0px : R3xMetrics.space_sm;
+                        vertical_stretch: 0;
+                        alignment: root.effective_collapsed ? center : space_between;
+                        padding_left: root.effective_collapsed ? 0px : R3xMetrics.space_sm;
 
-                        if !R3xAppState.drawer_collapsed : HorizontalLayout {
+                        if !root.effective_collapsed : HorizontalLayout {
                             spacing: R3xMetrics.space_sm;
                             MaterialText {
                                 text: "R3X";
@@ -189,17 +195,18 @@ export component R3xAppShell {
                             }
                         }
 
-                        Rectangle {
+                        if root.is_expanded : Rectangle {
                             width: 36px;
                             height: 36px;
                             border_radius: 18px;
                             clip: true;
+                            accessible-role: button;
+                            accessible-label: R3xAppState.drawer_collapsed ? "Expand sidebar" : "Collapse sidebar";
 
                             StateLayerArea {
                                 width: 100%;
                                 height: 100%;
                                 color: R3xPalette.on_surface;
-                                tooltip: R3xAppState.drawer_collapsed ? "Expand sidebar" : "Collapse sidebar";
 
                                 Image {
                                     width: 20px;
@@ -219,20 +226,22 @@ export component R3xAppShell {
 
                     // 8 Navigation Destinations
                     VerticalLayout {
+                        alignment: start;
                         spacing: R3xMetrics.space_xs;
 
-                        DrawerDestination { label: R3xAppState.is_ru ? "Главная" : "Home"; icon: R3xIcons.home; selected: R3xAppState.current_nav == 0; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(0); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Подписки" : "Subscriptions"; icon: R3xIcons.dns; selected: R3xAppState.current_nav == 1; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(1); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Серверы" : "Servers"; icon: R3xIcons.public; selected: R3xAppState.current_nav == 2; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(2); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Маршруты" : "Routing"; icon: R3xIcons.alt_route; selected: R3xAppState.current_nav == 3; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(3); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Соединения" : "Connections"; icon: R3xIcons.hub; selected: R3xAppState.current_nav == 4; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(4); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Диагностика" : "Diagnostics"; icon: R3xIcons.monitoring; selected: R3xAppState.current_nav == 5; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(5); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Ядра" : "Core Manager"; icon: R3xIcons.memory; selected: R3xAppState.current_nav == 6; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(6); } }
-                        DrawerDestination { label: R3xAppState.is_ru ? "Настройки" : "Settings"; icon: R3xIcons.settings; selected: R3xAppState.current_nav == 7; collapsed: R3xAppState.drawer_collapsed; clicked => { R3xAppState.nav_selected(7); } }
+                        DrawerDestination { label: R3xI18n.t("nav.home"); icon: R3xIcons.home; selected: R3xAppState.current_nav == 0; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(0); } }
+                        DrawerDestination { label: R3xI18n.t("nav.subscriptions"); icon: R3xIcons.dns; selected: R3xAppState.current_nav == 1; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(1); } }
+                        DrawerDestination { label: R3xI18n.t("nav.servers"); icon: R3xIcons.public; selected: R3xAppState.current_nav == 2; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(2); } }
+                        DrawerDestination { label: R3xI18n.t("nav.routing"); icon: R3xIcons.alt_route; selected: R3xAppState.current_nav == 3; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(3); } }
+                        DrawerDestination { label: R3xI18n.t("nav.connections"); icon: R3xIcons.hub; selected: R3xAppState.current_nav == 4; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(4); } }
+                        DrawerDestination { label: R3xI18n.t("nav.diagnostics"); icon: R3xIcons.monitoring; selected: R3xAppState.current_nav == 5; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(5); } }
+                        DrawerDestination { label: R3xI18n.t("nav.cores"); icon: R3xIcons.memory; selected: R3xAppState.current_nav == 6; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(6); } }
+                        DrawerDestination { label: R3xI18n.t("nav.settings"); icon: R3xIcons.settings; selected: R3xAppState.current_nav == 7; collapsed: root.effective_collapsed; clicked => { R3xAppState.nav_selected(7); } }
                     }
                 }
 
-                if !R3xAppState.drawer_collapsed : Rectangle {
+                if !root.effective_collapsed && R3xAppState.current_nav != 0 : Rectangle {
+                    vertical_stretch: 0;
                     background: R3xPalette.surface_container;
                     border_radius: R3xMetrics.radius_xl;
 
@@ -243,6 +252,7 @@ export component R3xAppShell {
 
                         HorizontalLayout {
                             spacing: R3xMetrics.space_sm;
+                            horizontal_stretch: 1;
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
@@ -253,6 +263,7 @@ export component R3xAppShell {
                                 }
                             }
                             VerticalLayout {
+                                horizontal_stretch: 1;
                                 MaterialText {
                                     text: R3xAppState.active_core_name;
                                     style: R3xTypography.label_medium;
@@ -262,6 +273,7 @@ export component R3xAppShell {
                                     text: R3xAppState.active_core_subtitle;
                                     style: R3xTypography.body_sm;
                                     color: R3xPalette.on_surface_variant;
+                                    wrap: word_wrap;
                                 }
                             }
                         }
@@ -281,130 +293,215 @@ export component R3xAppShell {
         }
 
         VerticalLayout {
+            min_width: 0px;
             horizontal_stretch: 1;
 
+            if !root.is_desktop && R3xAppState.safe_area_top > 0px : Rectangle {
+                height: R3xAppState.safe_area_top;
+                vertical_stretch: 0;
+                background: R3xPalette.surface;
+            }
+
             if !root.is_desktop : HorizontalLayout {
-                padding_left: R3xMetrics.space_lg;
-                padding_right: R3xMetrics.space_lg;
-                padding_top: R3xMetrics.space_md;
-                padding_bottom: R3xMetrics.space_sm;
+                vertical_stretch: 0;
+                height: 52px;
+                padding_left: (R3xAppState.current_nav == 3 || R3xAppState.current_nav == 4 || R3xAppState.current_nav == 5 || R3xAppState.current_nav == 6) ? R3xMetrics.space_xs : R3xMetrics.space_lg;
+                padding_right: R3xMetrics.space_md;
                 alignment: space_between;
 
                 HorizontalLayout {
-                    spacing: R3xMetrics.space_sm;
-                    MaterialText { text: "R3X"; style: R3xTypography.headline_md; color: R3xPalette.on_surface; vertical_alignment: center; }
+                    spacing: R3xMetrics.space_xs;
+                    if R3xAppState.current_nav == 3 || R3xAppState.current_nav == 4 || R3xAppState.current_nav == 5 || R3xAppState.current_nav == 6 : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: R3xIcons.arrow_back;
+                            accessible-label: R3xI18n.t("nav.back_to_settings");
+                            clicked => { R3xAppState.nav_selected(7); }
+                        }
+                    }
+                    if !(R3xAppState.current_nav == 3 || R3xAppState.current_nav == 4 || R3xAppState.current_nav == 5 || R3xAppState.current_nav == 6) : MaterialText {
+                        text: "R3X";
+                        style: R3xTypography.headline_md;
+                        color: R3xPalette.on_surface;
+                        vertical_alignment: center;
+                    }
+                    if R3xAppState.current_nav == 3 || R3xAppState.current_nav == 4 || R3xAppState.current_nav == 5 || R3xAppState.current_nav == 6 : MaterialText {
+                        text: R3xAppState.current_nav == 3 ? (R3xI18n.t("nav.routing_dns"))
+                            : R3xAppState.current_nav == 4 ? (R3xI18n.t("nav.connections"))
+                            : R3xAppState.current_nav == 5 ? (R3xI18n.t("nav.diagnostics"))
+                            : (R3xI18n.t("nav.cores_vpn"));
+                        style: R3xTypography.title_large;
+                        color: R3xPalette.on_surface;
+                        vertical_alignment: center;
+                    }
                     VerticalLayout {
                         alignment: center;
                         CompactTag {
-                            text: R3xAppState.hero_state == HeroState.connected ? "Connected" : "Idle";
+                            text: R3xAppState.hero_state == HeroState.connected
+                                ? (R3xI18n.t("status.connected"))
+                                : (R3xI18n.t("common.ready"));
                             tone: R3xAppState.hero_state == HeroState.connected ? StatusTone.success : StatusTone.neutral;
                         }
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: R3xMetrics.space_xs;
-                    IconButton {
-                        icon: R3xIcons.public;
-                        tooltip: "Servers";
-                        clicked => { R3xAppState.nav_selected(2); }
-                    }
-                    IconButton {
-                        icon: R3xAppState.hero_state == HeroState.connected ? R3xIcons.verified_user : R3xIcons.shield;
-                        tooltip: "Diagnostics";
-                        clicked => { R3xAppState.nav_selected(5); }
-                    }
-                }
+                Rectangle {}
             }
 
-            ScrollView {
+            if R3xAppState.current_nav == 3 : RoutingScreen {
+                min_width: 0px;
                 vertical_stretch: 1;
+                is_desktop: root.is_desktop;
+            }
 
-                VerticalLayout {
+            if R3xAppState.current_nav == 5 : DiagnosticsScreen {
+                min_width: 0px;
+                vertical_stretch: 1;
+                is_desktop: root.is_desktop;
+            }
+
+            if R3xAppState.current_nav != 3 && R3xAppState.current_nav != 5 : main_scroll := ScrollView {
+                min_width: 0px;
+                vertical_stretch: 1;
+                horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                content_height: main_page.preferred_height;
+                content_width: main_scroll.visible_width;
+
+                main_page := VerticalLayout {
+                    width: main_scroll.visible_width;
+                    min_width: 0px;
+                    alignment: start;
                     padding: root.is_desktop ? R3xMetrics.page_desktop : R3xMetrics.page_mobile;
                     spacing: R3xMetrics.space_lg;
 
                     if R3xAppState.current_nav == 0 : HomeScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 1 : SubscriptionsScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 2 : ServersScreen { is_desktop: root.is_desktop; }
-                    if R3xAppState.current_nav == 3 : RoutingScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 4 : ConnectionsScreen { is_desktop: root.is_desktop; }
-                    if R3xAppState.current_nav == 5 : DiagnosticsScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 6 : CoreManagerScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 7 : SettingsScreen { is_desktop: root.is_desktop; }
                 }
             }
 
             if !root.is_desktop : Rectangle {
-                height: R3xMetrics.bottom_bar_height;
+                vertical_stretch: 0;
+                height: 76px;
                 background: R3xPalette.surface_container;
 
                 HorizontalLayout {
-                    padding_left: R3xMetrics.space_sm;
-                    padding_right: R3xMetrics.space_sm;
-                    spacing: R3xMetrics.space_sm;
+                    padding_left: R3xMetrics.space_xs;
+                    padding_right: R3xMetrics.space_xs;
+                    spacing: R3xMetrics.space_xs;
 
-                    MobileNavDestination { label: R3xAppState.is_ru ? "Главная" : "Home"; icon: R3xIcons.home; selected: R3xAppState.current_nav == 0; clicked => { R3xAppState.nav_selected(0); } }
-                    MobileNavDestination { label: R3xAppState.is_ru ? "Подписки" : "Subscriptions"; icon: R3xIcons.dns; selected: R3xAppState.current_nav == 1; clicked => { R3xAppState.nav_selected(1); } }
-                    MobileNavDestination { label: R3xAppState.is_ru ? "Диагностика" : "Diagnostics"; icon: R3xIcons.monitoring; selected: R3xAppState.current_nav == 5; clicked => { R3xAppState.nav_selected(5); } }
-                    MobileNavDestination { label: R3xAppState.is_ru ? "Настройки" : "Settings"; icon: R3xIcons.settings; selected: R3xAppState.current_nav == 7; clicked => { R3xAppState.nav_selected(7); } }
+                    MobileNavDestination { label: R3xI18n.t("nav.home"); icon: R3xIcons.home; selected: R3xAppState.current_nav == 0; clicked => { R3xAppState.nav_selected(0); } }
+                    MobileNavDestination { label: R3xI18n.t("nav.servers"); icon: R3xIcons.public; selected: R3xAppState.current_nav == 2; clicked => { R3xAppState.nav_selected(2); } }
+                    MobileNavDestination { label: R3xI18n.t("nav.subscriptions_short"); icon: R3xIcons.dns; selected: R3xAppState.current_nav == 1; clicked => { R3xAppState.nav_selected(1); } }
+                    MobileNavDestination {
+                        label: R3xI18n.t("nav.settings");
+                        icon: R3xIcons.settings;
+                        selected: R3xAppState.current_nav == 7 || R3xAppState.current_nav == 3 || R3xAppState.current_nav == 4 || R3xAppState.current_nav == 5 || R3xAppState.current_nav == 6;
+                        clicked => { R3xAppState.nav_selected(7); }
+                    }
                 }
+            }
+
+            if !root.is_desktop && R3xAppState.safe_area_bottom > 0px : Rectangle {
+                height: R3xAppState.safe_area_bottom;
+                vertical_stretch: 0;
+                background: R3xPalette.surface_container;
             }
         }
     }
 
     // Modal Dialog Overlays
     if R3xAppState.active_modal == "add_subscription" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Добавить подписку" : "Add Subscription Feed";
+        title: R3xI18n.t("modal.add_sub_title");
         is_desktop: root.is_desktop;
         close_requested => { R3xAppState.close_modal(); }
 
-        R3xTextField { label: "Feed Name"; placeholder: "My Provider"; text <=> R3xAppState.form_sub_name; }
-        R3xTextField { label: "Subscription URL (HTTPS)"; placeholder: "https://example.com/sub/..."; monospace: true; text <=> R3xAppState.form_sub_url; }
+        R3xTextField { label: R3xI18n.t("modal.sub_name_label"); placeholder: R3xI18n.t("modal.sub_name_ph"); text <=> R3xAppState.form_sub_name; }
+        R3xTextField { label: R3xI18n.t("modal.sub_url_label"); placeholder: "https://example.com/sub/..."; monospace: true; text <=> R3xAppState.form_sub_url; }
+        if R3xAppState.form_sub_error != "" : MaterialText {
+            text: R3xAppState.form_sub_error;
+            style: R3xTypography.body_sm;
+            color: R3xPalette.error;
+            wrap: word_wrap;
+        }
         HorizontalLayout {
-            alignment: end;
+            vertical_stretch: 0;
+            alignment: space_between;
             spacing: R3xMetrics.space_sm;
-            OutlineButton { text: "Cancel"; clicked => { R3xAppState.close_modal(); } }
-            FilledButton {
-                text: R3xAppState.is_ru ? "Сохранить и загрузить" : "Add & Fetch";
-                icon: R3xIcons.check;
-                clicked => {
-                    R3xAppState.submit_add_subscription(R3xAppState.form_sub_name, R3xAppState.form_sub_url);
-                    R3xAppState.close_modal();
+            OutlineButton {
+                height: 40px;
+                text: R3xI18n.t("common.paste");
+                icon: R3xIcons.content_copy;
+                clicked => { R3xAppState.paste_into_sub_url(); }
+            }
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_sm;
+                OutlineButton { height: 40px; text: R3xI18n.t("common.cancel"); clicked => { R3xAppState.close_modal(); } }
+                FilledButton {
+                    height: 40px;
+                    enabled: !R3xAppState.form_submitting;
+                    text: R3xAppState.form_submitting
+                        ? (R3xI18n.t("modal.sub_fetching"))
+                        : (R3xI18n.t("common.add"));
+                    icon: R3xIcons.check;
+                    clicked => {
+                        R3xAppState.submit_add_subscription(R3xAppState.form_sub_name, R3xAppState.form_sub_url);
+                    }
                 }
             }
         }
     }
 
     if R3xAppState.active_modal == "import_uri" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Импорт URI или конфигурации" : "Import URI or Config Payload";
+        title: R3xI18n.t("modal.import_title");
         is_desktop: root.is_desktop;
         close_requested => { R3xAppState.close_modal(); }
 
         MaterialText {
-            text: "Supports vless://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, awg://, Clash YAML, sing-box/Xray JSON, WireGuard INI.";
+            text: R3xI18n.t("modal.import_hint");
             style: R3xTypography.body_sm;
             color: R3xPalette.on_surface_variant;
             wrap: word_wrap;
         }
-        R3xTextField { label: "URI or Config Text"; placeholder: "vless://uuid@host:443#Name"; monospace: true; text <=> R3xAppState.form_import_text; }
+        R3xTextField { label: R3xI18n.t("modal.import_label"); placeholder: "vless://uuid@host:443#Name"; monospace: true; text <=> R3xAppState.form_import_text; }
+        if R3xAppState.form_import_error != "" : MaterialText {
+            text: R3xAppState.form_import_error;
+            style: R3xTypography.body_sm;
+            color: R3xPalette.error;
+            wrap: word_wrap;
+        }
         HorizontalLayout {
-            alignment: end;
+            vertical_stretch: 0;
+            alignment: space_between;
             spacing: R3xMetrics.space_sm;
-            OutlineButton { text: "Cancel"; clicked => { R3xAppState.close_modal(); } }
-            FilledButton {
-                text: R3xAppState.is_ru ? "Импортировать" : "Import";
-                icon: R3xIcons.add;
-                clicked => {
-                    R3xAppState.submit_import_uri(R3xAppState.form_import_text);
-                    R3xAppState.close_modal();
+            OutlineButton {
+                height: 40px;
+                text: R3xI18n.t("common.paste");
+                icon: R3xIcons.content_copy;
+                clicked => { R3xAppState.paste_into_import_uri(); }
+            }
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_sm;
+                OutlineButton { height: 40px; text: R3xI18n.t("common.cancel"); clicked => { R3xAppState.close_modal(); } }
+                FilledButton {
+                    height: 40px;
+                    text: R3xI18n.t("modal.import_btn");
+                    icon: R3xIcons.add;
+                    clicked => {
+                        R3xAppState.submit_import_uri(R3xAppState.form_import_text);
+                    }
                 }
             }
         }
     }
 
     if R3xAppState.active_modal == "manual_profile" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Создать профиль вручную" : "Create Manual Profile";
+        title: R3xI18n.t("modal.manual_title");
         is_desktop: root.is_desktop;
         close_requested => { R3xAppState.close_modal(); }
 
@@ -412,25 +509,28 @@ export component R3xAppShell {
             items: [
                 { id: "vless", label: "VLESS", enabled: true, disabled_reason: "" },
                 { id: "trojan", label: "Trojan", enabled: true, disabled_reason: "" },
-                { id: "ss", label: "Shadowsocks", enabled: true, disabled_reason: "" },
-                { id: "hy2", label: "Hysteria 2", enabled: true, disabled_reason: "" },
+                { id: "ss", label: "SS", enabled: true, disabled_reason: "" },
+                { id: "hy2", label: "Hy2", enabled: true, disabled_reason: "" },
             ];
             current_index <=> R3xAppState.form_profile_proto_idx;
         }
-        R3xTextField { label: "Profile Name"; placeholder: "Amsterdam Edge"; text <=> R3xAppState.form_profile_name; }
+        R3xTextField { label: R3xI18n.t("modal.manual_name_label"); placeholder: "Amsterdam Edge"; text <=> R3xAppState.form_profile_name; }
         HorizontalLayout {
+            vertical_stretch: 0;
             spacing: R3xMetrics.space_md;
-            R3xTextField { horizontal_stretch: 3; label: "Server Host"; placeholder: "203.0.113.10"; monospace: true; text <=> R3xAppState.form_profile_host; }
-            R3xTextField { horizontal_stretch: 1; label: "Port"; placeholder: "443"; monospace: true; text <=> R3xAppState.form_profile_port; }
+            R3xTextField { horizontal_stretch: 3; label: R3xI18n.t("modal.manual_host_label"); placeholder: "203.0.113.10"; monospace: true; text <=> R3xAppState.form_profile_host; }
+            R3xTextField { horizontal_stretch: 1; label: R3xI18n.t("modal.manual_port_label"); placeholder: "443"; monospace: true; text <=> R3xAppState.form_profile_port; }
         }
-        R3xTextField { label: "UUID / Password / PSK"; is_password: true; monospace: true; text <=> R3xAppState.form_profile_secret; }
-        R3xTextField { label: "TLS SNI (optional)"; placeholder: "example.com"; monospace: true; text <=> R3xAppState.form_profile_sni; }
+        R3xTextField { label: R3xI18n.t("modal.manual_secret_label"); is_password: true; monospace: true; text <=> R3xAppState.form_profile_secret; }
+        R3xTextField { label: R3xI18n.t("modal.manual_sni_label"); placeholder: "example.com"; monospace: true; text <=> R3xAppState.form_profile_sni; }
         HorizontalLayout {
+            vertical_stretch: 0;
             alignment: end;
             spacing: R3xMetrics.space_sm;
-            OutlineButton { text: "Cancel"; clicked => { R3xAppState.close_modal(); } }
+            OutlineButton { height: 40px; text: R3xI18n.t("common.cancel"); clicked => { R3xAppState.close_modal(); } }
             FilledButton {
-                text: R3xAppState.is_ru ? "Сохранить профиль" : "Save Profile";
+                height: 40px;
+                text: R3xI18n.t("modal.manual_save");
                 icon: R3xIcons.check;
                 clicked => {
                     R3xAppState.submit_manual_profile(
@@ -448,34 +548,36 @@ export component R3xAppShell {
     }
 
     if R3xAppState.active_modal == "add_rule" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Новое правило маршрутизации" : "Add Routing Rule";
+        title: R3xI18n.t("modal.rule_title");
         is_desktop: root.is_desktop;
         close_requested => { R3xAppState.close_modal(); }
 
-        R3xTextField { label: "Rule Name"; placeholder: "Bypass Local Docs"; text <=> R3xAppState.form_rule_name; }
+        R3xTextField { label: R3xI18n.t("modal.rule_name_label"); placeholder: "Bypass Local Docs"; text <=> R3xAppState.form_rule_name; }
         ConnectedSegmentedGroup {
             items: [
-                { id: "domain_suffix", label: "Domain Suffix", enabled: true, disabled_reason: "" },
+                { id: "domain_suffix", label: R3xI18n.t("modal.rule_type_domain"), enabled: true, disabled_reason: "" },
                 { id: "ip", label: "IP / CIDR", enabled: true, disabled_reason: "" },
-                { id: "app", label: "Process / App", enabled: true, disabled_reason: "" },
+                { id: "app", label: R3xI18n.t("modal.rule_type_process"), enabled: true, disabled_reason: "" },
             ];
             current_index <=> R3xAppState.form_rule_type_idx;
         }
-        R3xTextField { label: "Matcher Value"; placeholder: "example.internal"; monospace: true; text <=> R3xAppState.form_rule_value; }
+        R3xTextField { label: R3xI18n.t("modal.rule_val_label"); placeholder: "example.internal"; monospace: true; text <=> R3xAppState.form_rule_value; }
         ConnectedSegmentedGroup {
             items: [
-                { id: "direct", label: "Direct", enabled: true, disabled_reason: "" },
-                { id: "proxy", label: "Proxy", enabled: true, disabled_reason: "" },
-                { id: "block", label: "Block", enabled: true, disabled_reason: "" },
+                { id: "direct", label: R3xI18n.t("routing.action_direct"), enabled: true, disabled_reason: "" },
+                { id: "proxy", label: R3xI18n.t("mode.proxy_short"), enabled: true, disabled_reason: "" },
+                { id: "block", label: R3xI18n.t("routing.action_block"), enabled: true, disabled_reason: "" },
             ];
             current_index <=> R3xAppState.form_rule_action_idx;
         }
         HorizontalLayout {
+            vertical_stretch: 0;
             alignment: end;
             spacing: R3xMetrics.space_sm;
-            OutlineButton { text: "Cancel"; clicked => { R3xAppState.close_modal(); } }
+            OutlineButton { height: 40px; text: R3xI18n.t("common.cancel"); clicked => { R3xAppState.close_modal(); } }
             FilledButton {
-                text: R3xAppState.is_ru ? "Создать" : "Save Rule";
+                height: 40px;
+                text: R3xI18n.t("modal.rule_save");
                 icon: R3xIcons.check;
                 clicked => {
                     R3xAppState.submit_add_rule(
@@ -490,24 +592,59 @@ export component R3xAppShell {
         }
     }
 
-    if R3xAppState.active_modal == "quick_settings" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Быстрые настройки подключения" : "Quick Connection Settings";
+    if R3xAppState.active_modal == "install_core_local" : ExpressiveModal {
+        title: (R3xI18n.t("modal.core_file_prefix")) + R3xAppState.selected_core_id;
         is_desktop: root.is_desktop;
         close_requested => { R3xAppState.close_modal(); }
 
-        R3xSwitchRow { position: StackPosition.first; title: "Auto-reconnect"; checked: R3xAppState.auto_reconnect; toggled(v) => { R3xAppState.toggle_setting("auto_reconnect", v); } }
-        R3xSwitchRow { position: StackPosition.middle; title: "Allow LAN sharing"; checked: R3xAppState.allow_lan; toggled(v) => { R3xAppState.toggle_setting("allow_lan", v); } }
-        R3xSwitchRow { position: StackPosition.last; title: "Kill Switch Guard"; checked: R3xAppState.kill_switch; toggled(v) => { R3xAppState.toggle_setting("kill_switch", v); } }
+        MaterialText {
+            text: R3xI18n.t("modal.core_file_hint");
+            style: R3xTypography.body_sm;
+            color: R3xPalette.on_surface_variant;
+            wrap: word_wrap;
+        }
+        R3xTextField {
+            label: R3xI18n.t("modal.core_file_label");
+            placeholder: "C:\\Downloads\\Xray-windows-64.zip";
+            monospace: true;
+            text <=> R3xAppState.form_core_file_path;
+        }
         HorizontalLayout {
+            vertical_stretch: 0;
             alignment: end;
             spacing: R3xMetrics.space_sm;
-            OutlineButton { text: "All Settings"; clicked => { R3xAppState.close_modal(); R3xAppState.nav_selected(7); } }
-            FilledButton { text: "Done"; clicked => { R3xAppState.close_modal(); } }
+            OutlineButton { height: 40px; text: R3xI18n.t("common.cancel"); clicked => { R3xAppState.close_modal(); } }
+            FilledButton {
+                height: 40px;
+                text: R3xI18n.t("cores.install");
+                icon: R3xIcons.download;
+                clicked => {
+                    R3xAppState.install_core_from_file(R3xAppState.selected_core_id, R3xAppState.form_core_file_path);
+                    R3xAppState.close_modal();
+                }
+            }
+        }
+    }
+
+    if R3xAppState.active_modal == "quick_settings" : ExpressiveModal {
+        title: R3xI18n.t("modal.qs_title");
+        is_desktop: root.is_desktop;
+        close_requested => { R3xAppState.close_modal(); }
+
+        R3xSwitchRow { position: StackPosition.first; title: R3xI18n.t("settings.auto_reconnect_title"); checked: R3xAppState.auto_reconnect; toggled(v) => { R3xAppState.toggle_setting("auto_reconnect", v); } }
+        R3xSwitchRow { position: StackPosition.middle; title: R3xI18n.t("settings.allow_lan_title"); checked: R3xAppState.allow_lan; toggled(v) => { R3xAppState.toggle_setting("allow_lan", v); } }
+        R3xSwitchRow { position: StackPosition.last; title: "Kill Switch Guard"; checked: R3xAppState.kill_switch; toggled(v) => { R3xAppState.toggle_setting("kill_switch", v); } }
+        HorizontalLayout {
+            vertical_stretch: 0;
+            alignment: end;
+            spacing: R3xMetrics.space_sm;
+            OutlineButton { height: 40px; text: R3xI18n.t("modal.qs_all_settings"); clicked => { R3xAppState.close_modal(); R3xAppState.nav_selected(7); } }
+            FilledButton { height: 40px; text: R3xI18n.t("common.done"); clicked => { R3xAppState.close_modal(); } }
         }
     }
 
     if R3xAppState.active_modal == "report_preview" : ExpressiveModal {
-        title: R3xAppState.is_ru ? "Очищенный отчёт диагностики" : "Redacted Diagnostic Report";
+        title: R3xI18n.t("modal.report_title");
         is_desktop: root.is_desktop;
         max_dialog_width: 720px;
         close_requested => { R3xAppState.close_modal(); }
@@ -519,36 +656,51 @@ export component R3xAppShell {
             wrap: word_wrap;
         }
         HorizontalLayout {
+            vertical_stretch: 0;
             alignment: end;
-            FilledButton { text: "Close"; clicked => { R3xAppState.close_modal(); } }
+            FilledButton { height: 40px; text: R3xI18n.t("common.close"); clicked => { R3xAppState.close_modal(); } }
         }
     }
 
-    // Bottom Snackbar Notification Pill
-    if R3xAppState.snackbar_message != "" : Rectangle {
+    // Bottom Snackbar Notification Pill (hidden while any modal overlay is active)
+    if R3xAppState.snackbar_message != "" && R3xAppState.active_modal == "" : Rectangle {
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - (root.is_desktop ? 24px : 96px);
-        width: min(parent.width - 32px, 520px);
-        height: 48px;
+        y: parent.height - self.height - (root.is_desktop ? 24px : 88px + R3xAppState.safe_area_bottom);
+        width: min(parent.width - 24px, 520px);
+        height: min(max(48px, snack_layout.preferred_height), 140px);
         background: R3xPalette.primary_container;
-        border_radius: R3xMetrics.radius_full;
+        border_radius: R3xMetrics.radius_xl;
+        clip: true;
 
-        HorizontalLayout {
+        snack_layout := HorizontalLayout {
+            width: 100%;
             padding_left: R3xMetrics.space_lg;
             padding_right: R3xMetrics.space_sm;
+            padding_top: R3xMetrics.space_sm;
+            padding_bottom: R3xMetrics.space_sm;
             alignment: space_between;
             spacing: R3xMetrics.space_sm;
 
             MaterialText {
+                min_width: 0px;
                 text: R3xAppState.snackbar_message;
                 style: R3xTypography.label_large;
                 color: R3xPalette.on_primary_container;
                 vertical_alignment: center;
+                wrap: word_wrap;
                 horizontal_stretch: 1;
             }
-            TextButton {
-                text: R3xAppState.is_ru ? "ОК" : "Dismiss";
-                clicked => { R3xAppState.dismiss_snackbar(); }
+            VerticalLayout {
+                alignment: center;
+                vertical_stretch: 0;
+                horizontal_stretch: 0;
+                TextButton {
+                    height: 36px;
+                    vertical_stretch: 0;
+                    horizontal_stretch: 0;
+                    text: R3xI18n.t("common.ok");
+                    clicked => { R3xAppState.dismiss_snackbar(); }
+                }
             }
         }
     }

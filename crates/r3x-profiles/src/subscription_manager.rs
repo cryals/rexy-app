@@ -20,6 +20,22 @@ fn ensure_rustls_provider() {
     });
 }
 
+pub fn build_http_client(timeout_secs: u64) -> Result<Client, R3xError> {
+    ensure_rustls_provider();
+    let root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls_config = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .use_preconfigured_tls(tls_config)
+        .user_agent(concat!("R3X/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| R3xError::Network(format!("failed constructing HTTP client: {e}")))
+}
+
 pub struct SubscriptionManager {
     client: Client,
     db: Arc<R3xDatabase>,
@@ -27,13 +43,7 @@ pub struct SubscriptionManager {
 
 impl SubscriptionManager {
     pub fn new(db: Arc<R3xDatabase>) -> Result<Self, R3xError> {
-        ensure_rustls_provider();
-        let client = Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent("R3X/0.1.0")
-            .build()
-            .map_err(|e| R3xError::Network(format!("failed constructing HTTP client: {e}")))?;
+        let client = build_http_client(20)?;
         Ok(Self { client, db })
     }
 

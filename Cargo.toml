@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/cryals/rexy-app"
@@ -62,6 +62,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1.29", features = ["v4", "serde"] }
+webpki-roots = "1.0"
 zeroize = { version = "1.9", features = ["derive"] }
 zip = { version = "9.8", default-features = false, features = ["deflate"] }
 
@@ -96,6 +97,7 @@ name = "r3x-app"
 [dependencies]
 chrono.workspace = true
 ipnet.workspace = true
+parking_lot.workspace = true
 r3x-cores.workspace = true
 r3x-diagnostics.workspace = true
 r3x-domain.workspace = true
@@ -104,9 +106,11 @@ r3x-network.workspace = true
 r3x-profiles.workspace = true
 r3x-security.workspace = true
 r3x-storage.workspace = true
+reqwest.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 slint.workspace = true
+sys-locale = "0.3"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -115,12 +119,18 @@ uuid.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 i-slint-backend-testing.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3.7", default-features = false }
 
 [package.metadata.android]
 package = "dev.rexy.r3x"

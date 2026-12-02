@@ -7,7 +7,8 @@ use r3x_domain::{
 };
 use r3x_profiles::{
     ImportFormat, SubscriptionManager, decode_qr_image_bytes, encode_profile_qr_svg,
-    parse_import_payload, parse_profile_uri, parse_subscription_headers, profile_to_uri,
+    infer_country_code, parse_import_payload, parse_profile_uri, parse_subscription_headers,
+    profile_to_uri,
 };
 use r3x_storage::R3xDatabase;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -213,4 +214,35 @@ proptest! {
         let _ = parse_profile_uri(&raw, ProfileSource::Manual);
         let _ = parse_import_payload(raw.as_bytes(), ProfileSource::Manual);
     }
+}
+
+#[test]
+fn country_code_inferred_from_flags_cities_and_clash_yaml() {
+    assert_eq!(
+        infer_country_code("🇵🇱 | Варшава [SPB1-PL1]").as_deref(),
+        Some("PL")
+    );
+    assert_eq!(
+        infer_country_code("🇪🇬 | Египет [EG]").as_deref(),
+        Some("EG")
+    );
+    assert_eq!(infer_country_code("Варшава Node").as_deref(), Some("PL"));
+    assert_eq!(infer_country_code("Франкфурт-1").as_deref(), Some("DE"));
+    assert_eq!(infer_country_code("Амстердам-NL").as_deref(), Some("NL"));
+    assert_eq!(infer_country_code("Хельсинки Fast").as_deref(), Some("FI"));
+
+    let clash_yaml = r#"
+proxies:
+  - name: "🇦🇹 Вена"
+    type: vless
+    server: 198.51.100.25
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: ws
+"#;
+    let parsed = parse_import_payload(clash_yaml.as_bytes(), ProfileSource::Manual).expect("yaml");
+    assert_eq!(parsed.format, ImportFormat::ClashYaml);
+    assert_eq!(parsed.profiles.len(), 1);
+    assert_eq!(parsed.profiles[0].country_code.as_deref(), Some("AT"));
 }

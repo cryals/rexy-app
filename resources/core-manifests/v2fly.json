@@ -24,5 +24,5 @@
   },
   "limitations": ["Legacy v2ray v5 compatibility core; lacks REALITY & XTLS Vision (prefer Xray-core or sing-box)."],
   "integration_type": "external_binary",
-  "changelog_summary": "V2Fly v5 compatibility core (Wave 3)."
+  "changelog_summary": "V2Fly v5 compatibility core."
 }

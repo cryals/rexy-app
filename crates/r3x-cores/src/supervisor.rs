@@ -13,6 +13,26 @@ use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
+pub fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub struct SupervisedProcess {
     pub pid: u32,
     child: Arc<Mutex<Child>>,
@@ -26,6 +46,17 @@ impl SupervisedProcess {
         work_dir: &Path,
         log_tx: mpsc::Sender<LogEntry>,
     ) -> Result<Self, R3xError> {
+        Self::spawn_with_inherited_fd(core_id, binary, args, work_dir, log_tx, None)
+    }
+
+    pub fn spawn_with_inherited_fd(
+        core_id: CoreId,
+        binary: &Path,
+        args: &[String],
+        work_dir: &Path,
+        log_tx: mpsc::Sender<LogEntry>,
+        inherit_fd: Option<i32>,
+    ) -> Result<Self, R3xError> {
         let mut cmd = Command::new(binary);
         cmd.args(args)
             .current_dir(work_dir)
@@ -38,6 +69,20 @@ impl SupervisedProcess {
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = inherit_fd;
+        }
+
+        #[cfg(unix)]
+        if let Some(fd) = inherit_fd.filter(|&fd| fd >= 0) {
+            unsafe {
+                cmd.pre_exec(move || {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                    }
+                    Ok(())
+                });
+            }
         }
 
         let mut child = cmd.spawn().map_err(|e| R3xError::CoreProcessFailed {
@@ -54,6 +99,10 @@ impl SupervisedProcess {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    let clean = strip_ansi_codes(&line);
+                    if clean.trim().is_empty() {
+                        continue;
+                    }
                     let _ = tx
                         .send(LogEntry {
                             id: 0,
@@ -61,7 +110,7 @@ impl SupervisedProcess {
                             category: LogCategory::Core,
                             level: LogLevel::Info,
                             source: src.clone(),
-                            message: line,
+                            message: clean,
                         })
                         .await;
                 }
@@ -72,6 +121,10 @@ impl SupervisedProcess {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    let clean = strip_ansi_codes(&line);
+                    if clean.trim().is_empty() {
+                        continue;
+                    }
                     let _ = log_tx
                         .send(LogEntry {
                             id: 0,
@@ -79,7 +132,7 @@ impl SupervisedProcess {
                             category: LogCategory::Core,
                             level: LogLevel::Warn,
                             source: source.clone(),
-                            message: line,
+                            message: clean,
                         })
                         .await;
                 }
@@ -135,8 +188,15 @@ pub fn read_process_metrics(pid: u32) -> (Option<f32>, Option<u64>) {
         true,
         ProcessRefreshKind::everything(),
     );
+    let logical_cpus = std::thread::available_parallelism()
+        .map(|n| n.get() as f32)
+        .unwrap_or(1.0)
+        .max(1.0);
     if let Some(proc_info) = sys.process(target) {
-        (Some(proc_info.cpu_usage()), Some(proc_info.memory()))
+        (
+            Some((proc_info.cpu_usage() / logical_cpus).clamp(0.0, 100.0)),
+            Some(proc_info.memory()),
+        )
     } else {
         (None, None)
     }

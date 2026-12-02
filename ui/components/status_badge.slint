@@ -35,12 +35,19 @@ export component StatusPill {
         : root.tone == StatusTone.primary ? R3xPalette.primary
         : R3xPalette.outline;
 
+    horizontal_stretch: 0;
+    vertical_stretch: 0;
+    min_width: 0px;
+    preferred_width: pill_row.preferred_width;
+
     Rectangle {
+        width: 100%;
         background: root.bg_color;
         border_radius: R3xMetrics.radius_full;
-        min_height: 26px;
+        min_height: 28px;
+        clip: true;
 
-        HorizontalLayout {
+        pill_row := HorizontalLayout {
             padding_left: R3xMetrics.space_md;
             padding_right: R3xMetrics.space_md;
             padding_top: R3xMetrics.space_xs;
@@ -69,10 +76,12 @@ export component StatusPill {
             }
 
             MaterialText {
+                min_width: 0px;
                 text: root.label;
                 style: R3xTypography.label_medium;
                 color: root.fg_color;
                 vertical_alignment: center;
+                overflow: elide;
             }
         }
     }
@@ -94,11 +103,15 @@ export component CompactTag {
         : root.tone == StatusTone.primary ? R3xPalette.on_primary_container
         : R3xPalette.on_surface_variant;
 
+    horizontal_stretch: 0;
+    vertical_stretch: 0;
+    min_width: tag_row.preferred_width;
+
     Rectangle {
         background: root.bg;
         border_radius: R3xMetrics.radius_inner;
 
-        HorizontalLayout {
+        tag_row := HorizontalLayout {
             padding_left: R3xMetrics.space_sm;
             padding_right: R3xMetrics.space_sm;
             padding_top: R3xMetrics.space_xs;

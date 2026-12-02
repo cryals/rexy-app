@@ -5,8 +5,8 @@ use crate::supervisor::{
 use chrono::Utc;
 use parking_lot::RwLock;
 use r3x_domain::{
-    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, DnsMode, FlowType, LogEntry, Profile,
-    ProtocolType, R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus,
+    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, DnsConfig, DnsMode, FlowType, LogEntry,
+    Profile, ProtocolType, R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus,
     TransportConfig,
 };
 use r3x_engine::{
@@ -15,7 +15,7 @@ use r3x_engine::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -264,18 +264,157 @@ impl SingBoxAdapter {
         Ok(obj)
     }
 
+    fn parse_dns_host_port(raw: &str, default_port: u16) -> (String, u16) {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches("tls://")
+            .trim_start_matches("quic://")
+            .trim_start_matches("udp://");
+        let without_path = trimmed.split('/').next().unwrap_or(trimmed);
+        if let Ok(sock) = without_path.parse::<SocketAddr>() {
+            return (sock.ip().to_string(), sock.port());
+        }
+        if let Ok(ip) = without_path.parse::<IpAddr>() {
+            return (ip.to_string(), default_port);
+        }
+        if let Some((host, port_str)) = without_path.rsplit_once(':')
+            && let Ok(port) = port_str.parse::<u16>()
+        {
+            return (host.trim_matches(&['[', ']'][..]).to_owned(), port);
+        }
+        (without_path.to_owned(), default_port)
+    }
+
+    fn bootstrap_dns_server(tag: &str, use_bridged_tun: bool) -> Value {
+        if use_bridged_tun {
+            json!({
+                "type": "udp",
+                "tag": tag,
+                "server": "1.1.1.1",
+                "server_port": 53
+            })
+        } else {
+            json!({
+                "type": "local",
+                "tag": tag
+            })
+        }
+    }
+
+    fn build_dns_config(dns: &DnsConfig, use_bridged_tun: bool) -> (Value, &'static str) {
+        let primary_raw = dns.primary.address.trim();
+        match dns.primary.mode {
+            DnsMode::System => (
+                json!({
+                    "servers": [Self::bootstrap_dns_server("primary-dns", use_bridged_tun)]
+                }),
+                "primary-dns",
+            ),
+            DnsMode::Custom => {
+                let (host, port) = Self::parse_dns_host_port(primary_raw, 53);
+                let mut srv = json!({
+                    "type": "udp",
+                    "tag": "primary-dns",
+                    "server": if host.is_empty() { "1.1.1.1".to_owned() } else { host.clone() },
+                    "server_port": port
+                });
+                if host.parse::<IpAddr>().is_err() && !host.is_empty() {
+                    srv["domain_resolver"] = json!("dns-local");
+                }
+                (
+                    json!({
+                        "servers": [
+                            srv,
+                            Self::bootstrap_dns_server("dns-local", use_bridged_tun)
+                        ]
+                    }),
+                    "dns-local",
+                )
+            }
+            DnsMode::DoH => {
+                let with_scheme =
+                    if primary_raw.starts_with("http://") || primary_raw.starts_with("https://") {
+                        primary_raw.to_owned()
+                    } else {
+                        format!("https://{primary_raw}")
+                    };
+                let (host, port, path) = match url::Url::parse(&with_scheme) {
+                    Ok(u) => (
+                        u.host_str().unwrap_or("1.1.1.1").to_owned(),
+                        u.port().unwrap_or(443),
+                        if u.path().is_empty() || u.path() == "/" {
+                            "/dns-query".to_owned()
+                        } else {
+                            u.path().to_owned()
+                        },
+                    ),
+                    Err(_) => ("1.1.1.1".to_owned(), 443, "/dns-query".to_owned()),
+                };
+                let mut srv = json!({
+                    "type": "https",
+                    "tag": "primary-dns",
+                    "server": host,
+                    "server_port": port,
+                    "path": path
+                });
+                if host.parse::<IpAddr>().is_err() {
+                    srv["domain_resolver"] = json!("dns-local");
+                }
+                (
+                    json!({
+                        "servers": [
+                            srv,
+                            Self::bootstrap_dns_server("dns-local", use_bridged_tun)
+                        ]
+                    }),
+                    "dns-local",
+                )
+            }
+            DnsMode::DoT | DnsMode::DoQ => {
+                let kind = if dns.primary.mode == DnsMode::DoT {
+                    "tls"
+                } else {
+                    "quic"
+                };
+                let (host, port) = Self::parse_dns_host_port(primary_raw, 853);
+                let mut srv = json!({
+                    "type": kind,
+                    "tag": "primary-dns",
+                    "server": if host.is_empty() { "1.1.1.1".to_owned() } else { host.clone() },
+                    "server_port": port
+                });
+                if host.parse::<IpAddr>().is_err() && !host.is_empty() {
+                    srv["domain_resolver"] = json!("dns-local");
+                }
+                (
+                    json!({
+                        "servers": [
+                            srv,
+                            Self::bootstrap_dns_server("dns-local", use_bridged_tun)
+                        ]
+                    }),
+                    "dns-local",
+                )
+            }
+        }
+    }
+
     fn build_route_rules(ctx: &CoreConfigContext) -> Vec<Value> {
-        let mut rules = Vec::new();
+        let mut rules = vec![
+            json!({ "action": "sniff" }),
+            json!({ "protocol": "dns", "action": "hijack-dns" }),
+        ];
         for rule in &ctx.routing_rules {
             if !rule.enabled {
                 continue;
             }
-            let outbound = match rule.action {
-                RuleAction::Proxy | RuleAction::SelectedProfile(_) => "proxy",
-                RuleAction::Direct => "direct",
-                RuleAction::Block => "block",
+            let mut r = match rule.action {
+                RuleAction::Proxy | RuleAction::SelectedProfile(_) => {
+                    json!({ "outbound": "proxy" })
+                }
+                RuleAction::Direct => json!({ "outbound": "direct" }),
+                RuleAction::Block => json!({ "action": "reject" }),
             };
-            let mut r = json!({ "outbound": outbound });
             match &rule.matcher {
                 RuleMatcher::Domain(d) => r["domain"] = json!([d]),
                 RuleMatcher::DomainSuffix(d) => r["domain_suffix"] = json!([d]),
@@ -346,6 +485,7 @@ impl CoreAdapter for SingBoxAdapter {
             } else {
                 "127.0.0.1"
             };
+            let use_bridged_tun = cfg!(target_os = "android") || ctx.tun_fd.is_some();
             let mut inbounds = Vec::new();
             let mut local_http = None;
             let mut local_socks = None;
@@ -354,64 +494,53 @@ impl CoreAdapter for SingBoxAdapter {
             if matches!(
                 ctx.mode,
                 ConnectionMode::SystemProxy | ConnectionMode::Mixed
-            ) {
+            ) || (use_bridged_tun && matches!(ctx.mode, ConnectionMode::Tun))
+            {
                 inbounds.push(json!({
                     "type": "mixed",
                     "tag": "mixed-in",
                     "listen": listen_ip,
-                    "listen_port": ctx.mixed_port,
-                    "sniff": true
+                    "listen_port": ctx.mixed_port
                 }));
                 local_http = Some(ctx.mixed_port);
                 local_socks = Some(ctx.mixed_port);
             }
 
             if matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed) {
-                let mut tun = json!({
-                    "type": "tun",
-                    "tag": "tun-in",
-                    "interface_name": ctx.tun_interface_name,
-                    "address": if ctx.ipv6_enabled {
-                        json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
-                    } else {
-                        json!(["172.19.0.1/30"])
-                    },
-                    "auto_route": ctx.tun_fd.is_none(),
-                    "strict_route": ctx.tun_fd.is_none(),
-                    "stack": "mixed",
-                    "sniff": true
-                });
-                if let Some(fd) = ctx.tun_fd {
-                    tun["file_descriptor"] = json!(fd);
-                }
-                inbounds.push(tun);
                 tun_name = Some(ctx.tun_interface_name.clone());
+                if !use_bridged_tun {
+                    inbounds.push(json!({
+                        "type": "tun",
+                        "tag": "tun-in",
+                        "interface_name": ctx.tun_interface_name,
+                        "address": if ctx.ipv6_enabled {
+                            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+                        } else {
+                            json!(["172.19.0.1/30"])
+                        },
+                        "auto_route": true,
+                        "strict_route": true,
+                        "stack": "mixed"
+                    }));
+                }
             }
 
-            let dns_addr = match ctx.dns.primary.mode {
-                DnsMode::System => "local",
-                _ => ctx.dns.primary.address.as_str(),
-            };
+            let (dns_cfg, resolver_tag) = Self::build_dns_config(&ctx.dns, use_bridged_tun);
             let clash_port = ctx.http_port.saturating_add(100);
 
             let cfg = json!({
                 "log": { "level": "warn", "timestamp": true },
-                "dns": {
-                    "servers": [{
-                        "tag": "primary-dns",
-                        "address": dns_addr
-                    }]
-                },
+                "dns": dns_cfg,
                 "inbounds": inbounds,
                 "outbounds": [
                     Self::build_outbound(&ctx.profile)?,
-                    { "type": "direct", "tag": "direct" },
-                    { "type": "block", "tag": "block" }
+                    { "type": "direct", "tag": "direct" }
                 ],
                 "route": {
                     "rules": Self::build_route_rules(ctx),
                     "final": "proxy",
-                    "auto_detect_interface": true
+                    "auto_detect_interface": !use_bridged_tun,
+                    "default_domain_resolver": resolver_tag
                 },
                 "experimental": {
                     "clash_api": {

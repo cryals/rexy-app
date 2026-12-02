@@ -1,9 +1,10 @@
-import { MaterialText, TonalButton } from "@material";
+import { IconButton, MaterialText, TonalButton } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons, R3xFlags } from "../tokens/icons.slint";
 import { R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { ExpressiveCard, SurfaceTier } from "../components/expressive_card.slint";
 import { ConnectionHeroButton, HeroState } from "../components/connection_hero_button.slint";
 import { ConnectedSegmentedGroup } from "../components/connected_button_group.slint";
@@ -47,15 +48,19 @@ component MetricTile inherits ExpressiveCard {
         }
 
         MaterialText {
+            min_width: 0px;
             text: root.value;
             style: R3xTypography.headline_sm;
             color: R3xPalette.on_surface;
+            overflow: elide;
         }
 
         MaterialText {
+            min_width: 0px;
             text: root.subtitle;
             style: R3xTypography.body_sm;
             color: R3xPalette.on_surface_variant;
+            overflow: elide;
         }
     }
 }
@@ -139,39 +144,44 @@ export component HomeScreen {
     property <bool> is_error: R3xAppState.hero_state == HeroState.error;
 
     VerticalLayout {
+        alignment: start;
         spacing: root.is_desktop ? R3xMetrics.space_lg : R3xMetrics.space_md;
 
         // Desktop top header bar
         if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             alignment: space_between;
             spacing: R3xMetrics.space_lg;
 
             VerticalLayout {
                 spacing: 2px;
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Обзор подключения" : "Connection overview";
+                    text: R3xI18n.t("home.title");
                     style: R3xTypography.headline_md;
                     color: R3xPalette.on_surface;
                 }
                 MaterialText {
-                    text: "Many cores. One experience.";
+                    text: R3xI18n.t("app.tagline");
                     style: R3xTypography.body_md;
                     color: R3xPalette.on_surface_variant;
                 }
             }
 
             HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 alignment: end;
 
                 TonalButton {
-                    text: R3xAppState.is_ru ? "Быстрые настройки" : "Quick settings";
+                    height: 40px;
+                    text: R3xI18n.t("home.quick_settings");
                     icon: R3xIcons.tune;
                     clicked => { R3xAppState.quick_settings_clicked(); }
                 }
 
                 TonalButton {
-                    text: R3xAppState.is_ru ? "Тест задержки" : "Test latency";
+                    height: 40px;
+                    text: R3xI18n.t("home.test_latency");
                     icon: R3xIcons.signal_cellular_alt;
                     clicked => { R3xAppState.test_latency_clicked(); }
                 }
@@ -179,11 +189,24 @@ export component HomeScreen {
         }
 
         if root.is_error : ErrorStateView {
+            is_desktop: root.is_desktop;
             code: R3xAppState.error_code;
-            title: R3xAppState.is_ru ? "Ошибка подключения" : "Connection failed";
+            title: R3xI18n.t("home.connection_failed");
             message: R3xAppState.error_message;
-            retry_label: R3xAppState.is_ru ? "Повторить" : "Retry";
-            secondary_label: R3xAppState.is_ru ? "Диагностика" : "Open diagnostics";
+            primary_label: R3xAppState.show_proxy_switch_hint
+                ? (R3xI18n.t("home.switch_proxy"))
+                : (R3xAppState.missing_core_id != ""
+                    ? (R3xI18n.t("home.install_core"))
+                    : "");
+            retry_label: R3xI18n.t("home.retry");
+            secondary_label: R3xI18n.t("home.diagnostics");
+            primary_clicked => {
+                if R3xAppState.show_proxy_switch_hint {
+                    R3xAppState.switch_to_proxy_and_retry();
+                } else if R3xAppState.missing_core_id != "" {
+                    R3xAppState.open_core_manager_for(R3xAppState.missing_core_id);
+                }
+            }
             retry_clicked => { R3xAppState.hero_action_clicked(); }
             secondary_clicked => { R3xAppState.open_diagnostics_clicked(); }
         }
@@ -204,6 +227,7 @@ export component HomeScreen {
                     vertical_stretch: 1;
 
                     VerticalLayout {
+                        height: 100%;
                         spacing: R3xMetrics.space_lg;
                         alignment: space_between;
 
@@ -261,6 +285,16 @@ export component HomeScreen {
                                 horizontal_alignment: center;
                                 wrap: word_wrap;
                             }
+                            if !R3xAppState.has_selected_server : HorizontalLayout {
+                                alignment: center;
+                                padding_top: R3xMetrics.space_xs;
+                                TonalButton {
+                                    height: 40px;
+                                    text: R3xI18n.t("home.add_cta");
+                                    icon: R3xIcons.add;
+                                    clicked => { R3xAppState.nav_selected(1); }
+                                }
+                            }
                         }
                     }
                 }
@@ -296,14 +330,14 @@ export component HomeScreen {
                             VerticalLayout {
                                 spacing: 2px;
                                 MaterialText {
-                                    text: R3xAppState.is_ru ? "Сетевой трафик" : "Live network traffic";
+                                    text: R3xI18n.t("home.live_traffic");
                                     style: R3xTypography.title_large;
                                     color: R3xPalette.on_surface;
                                 }
                                 MaterialText {
                                     text: root.is_connected
-                                        ? (R3xAppState.is_ru ? "Текущая пропускная способность интерфейса" : "Real-time throughput across active interface")
-                                        : (R3xAppState.is_ru ? "Подключитесь для отслеживания трафика" : "Connect to begin capturing interface throughput");
+                                        ? (R3xI18n.t("home.traffic_active_sub"))
+                                        : (R3xI18n.t("home.traffic_idle_sub"));
                                     style: R3xTypography.body_sm;
                                     color: R3xPalette.on_surface_variant;
                                 }
@@ -319,7 +353,7 @@ export component HomeScreen {
                                         alignment: center;
                                         Rectangle { width: 8px; height: 8px; border_radius: 4px; background: R3xPalette.download; }
                                     }
-                                    MaterialText { text: "Download"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
+                                    MaterialText { text: R3xI18n.t("home.download"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
@@ -327,14 +361,14 @@ export component HomeScreen {
                                         alignment: center;
                                         Rectangle { width: 8px; height: 8px; border_radius: 4px; background: R3xPalette.upload; }
                                     }
-                                    MaterialText { text: "Upload"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
+                                    MaterialText { text: R3xI18n.t("home.upload"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
                                 }
                             }
                         }
 
                         TrafficAreaChart {
                             has_data: R3xAppState.has_traffic_data;
-                            empty_label: R3xAppState.is_ru ? "Нет активной туннельной сессии" : "No active tunnel session";
+                            empty_label: R3xI18n.t("home.no_session");
                             download_stroke_commands: R3xAppState.download_stroke_path;
                             download_fill_commands: R3xAppState.download_fill_path;
                             upload_stroke_commands: R3xAppState.upload_stroke_path;
@@ -348,7 +382,7 @@ export component HomeScreen {
                     MetricTile {
                         horizontal_stretch: 1;
                         tier: root.is_connected ? SurfaceTier.high : SurfaceTier.standard;
-                        label: R3xAppState.is_ru ? "Загрузка" : "Download";
+                        label: R3xI18n.t("home.download");
                         value: R3xAppState.download_speed;
                         subtitle: R3xAppState.download_total;
                         icon: R3xIcons.download;
@@ -358,7 +392,7 @@ export component HomeScreen {
                     MetricTile {
                         horizontal_stretch: 1;
                         tier: root.is_connected ? SurfaceTier.high : SurfaceTier.standard;
-                        label: R3xAppState.is_ru ? "Отдача" : "Upload";
+                        label: R3xI18n.t("home.upload");
                         value: R3xAppState.upload_speed;
                         subtitle: R3xAppState.upload_total;
                         icon: R3xIcons.upload;
@@ -368,7 +402,7 @@ export component HomeScreen {
                     MetricTile {
                         horizontal_stretch: 1;
                         tier: root.is_connected ? SurfaceTier.high : SurfaceTier.standard;
-                        label: R3xAppState.is_ru ? "Качество" : "Quality";
+                        label: R3xI18n.t("home.quality");
                         value: R3xAppState.quality_value;
                         subtitle: R3xAppState.quality_detail;
                         icon: R3xIcons.speed;
@@ -391,14 +425,15 @@ export component HomeScreen {
                     alignment: space_between;
                     VerticalLayout {
                         spacing: 2px;
-                        MaterialText { text: R3xAppState.is_ru ? "Внешний IPv4" : "Public IPv4"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
+                        MaterialText { text: R3xI18n.t("home.public_ip"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
                         MaterialText { text: R3xAppState.external_ip; style: R3xTypography.mono_md; color: R3xPalette.on_surface; }
                         MaterialText { text: R3xAppState.external_ip_location; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
                     }
                     HorizontalLayout {
+                        vertical_stretch: 0;
                         spacing: R3xMetrics.space_xs;
-                        TonalButton { icon: R3xIcons.content_copy; tooltip: "Copy IP"; clicked => { R3xAppState.copy_ip_clicked(); } }
-                        TonalButton { icon: R3xIcons.refresh; tooltip: "Refresh IP"; clicked => { R3xAppState.refresh_ip_clicked(); } }
+                        TonalButton { height: 40px; icon: R3xIcons.content_copy; clicked => { R3xAppState.copy_ip_clicked(); } }
+                        TonalButton { height: 40px; icon: R3xIcons.refresh; clicked => { R3xAppState.refresh_ip_clicked(); } }
                     }
                 }
             }
@@ -412,7 +447,7 @@ export component HomeScreen {
                     alignment: space_between;
                     VerticalLayout {
                         spacing: 2px;
-                        MaterialText { text: R3xAppState.is_ru ? "Активное ядро" : "Active core"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
+                        MaterialText { text: R3xI18n.t("home.active_core"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
                         MaterialText { text: R3xAppState.active_core_name; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
                         MaterialText { text: R3xAppState.active_core_subtitle; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
                     }
@@ -431,13 +466,13 @@ export component HomeScreen {
                 clickable: true;
                 corner_radius: R3xMetrics.radius_xl;
                 content_padding: R3xMetrics.space_lg;
-                clicked => { R3xAppState.open_diagnostics_clicked(); }
+                clicked => { R3xAppState.open_connections_clicked(); }
 
                 HorizontalLayout {
                     alignment: space_between;
                     VerticalLayout {
                         spacing: 2px;
-                        MaterialText { text: R3xAppState.is_ru ? "Соединения" : "Active connections"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
+                        MaterialText { text: R3xI18n.t("home.connections"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
                         MaterialText { text: R3xAppState.active_sockets_value; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
                         MaterialText { text: R3xAppState.active_sockets_detail; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
                     }
@@ -508,6 +543,16 @@ export component HomeScreen {
                             horizontal_alignment: center;
                             wrap: word_wrap;
                         }
+                        if !R3xAppState.has_selected_server : HorizontalLayout {
+                            alignment: center;
+                            padding_top: R3xMetrics.space_xs;
+                            TonalButton {
+                                height: 38px;
+                                text: R3xI18n.t("home.add_cta");
+                                icon: R3xIcons.add;
+                                clicked => { R3xAppState.nav_selected(1); }
+                            }
+                        }
                     }
                 }
             }
@@ -527,7 +572,7 @@ export component HomeScreen {
                 MetricTile {
                     horizontal_stretch: 1;
                     tier: root.is_connected ? SurfaceTier.high : SurfaceTier.standard;
-                    label: R3xAppState.is_ru ? "Загрузка" : "Download";
+                    label: R3xI18n.t("home.download");
                     value: R3xAppState.download_speed;
                     subtitle: R3xAppState.download_total;
                     icon: R3xIcons.download;
@@ -536,7 +581,7 @@ export component HomeScreen {
                 MetricTile {
                     horizontal_stretch: 1;
                     tier: root.is_connected ? SurfaceTier.high : SurfaceTier.standard;
-                    label: R3xAppState.is_ru ? "Отдача" : "Upload";
+                    label: R3xI18n.t("home.upload");
                     value: R3xAppState.upload_speed;
                     subtitle: R3xAppState.upload_total;
                     icon: R3xIcons.upload;
@@ -556,7 +601,8 @@ export component HomeScreen {
                         MaterialText { text: R3xAppState.quality_detail; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
                     }
                     TonalButton {
-                        text: R3xAppState.is_ru ? "Тест" : "Test latency";
+                        height: 40px;
+                        text: R3xI18n.t("home.test_short");
                         icon: R3xIcons.signal_cellular_alt;
                         clicked => { R3xAppState.test_latency_clicked(); }
                     }
@@ -570,10 +616,12 @@ export component HomeScreen {
                     corner_radius: R3xMetrics.radius_xl;
                     content_padding: R3xMetrics.space_lg;
                     VerticalLayout {
+                        width: 100%;
+                        min_width: 0px;
                         spacing: 2px;
-                        MaterialText { text: R3xAppState.is_ru ? "Ядро" : "Assigned core"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
-                        MaterialText { text: R3xAppState.active_core_name; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
-                        MaterialText { text: R3xAppState.active_core_subtitle; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
+                        MaterialText { min_width: 0px; text: R3xI18n.t("home.assigned_core"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; overflow: elide; }
+                        MaterialText { min_width: 0px; text: R3xAppState.active_core_name; style: R3xTypography.title_md; color: R3xPalette.on_surface; overflow: elide; }
+                        MaterialText { min_width: 0px; text: R3xAppState.active_core_subtitle; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; wrap: word_wrap; }
                     }
                 }
                 ExpressiveCard {
@@ -581,10 +629,36 @@ export component HomeScreen {
                     corner_radius: R3xMetrics.radius_xl;
                     content_padding: R3xMetrics.space_lg;
                     VerticalLayout {
-                        spacing: 2px;
-                        MaterialText { text: R3xAppState.is_ru ? "Внешний IP" : "External IP"; style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; }
-                        MaterialText { text: R3xAppState.external_ip; style: R3xTypography.mono_md; color: R3xPalette.on_surface; }
-                        MaterialText { text: R3xAppState.external_ip_location; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
+                        width: 100%;
+                        min_width: 0px;
+                        spacing: R3xMetrics.space_xs;
+                        HorizontalLayout {
+                            alignment: space_between;
+                            spacing: R3xMetrics.space_xs;
+                            VerticalLayout {
+                                horizontal_stretch: 1;
+                                min_width: 0px;
+                                spacing: 2px;
+                                MaterialText { min_width: 0px; text: R3xI18n.t("home.external_ip"); style: R3xTypography.label_medium; color: R3xPalette.on_surface_variant; overflow: elide; }
+                                MaterialText { min_width: 0px; text: R3xAppState.external_ip; style: R3xTypography.mono_md; color: R3xPalette.on_surface; overflow: elide; }
+                                MaterialText { min_width: 0px; text: R3xAppState.external_ip_location; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; wrap: word_wrap; }
+                            }
+                        }
+                        HorizontalLayout {
+                            vertical_stretch: 0;
+                            spacing: R3xMetrics.space_xs;
+                            TonalButton {
+                                height: 34px;
+                                horizontal_stretch: 1;
+                                text: R3xI18n.t("home.check_ip");
+                                icon: R3xIcons.refresh;
+                                clicked => { R3xAppState.refresh_ip_clicked(); }
+                            }
+                            IconButton {
+                                icon: R3xIcons.content_copy;
+                                clicked => { R3xAppState.copy_ip_clicked(); }
+                            }
+                        }
                     }
                 }
             }

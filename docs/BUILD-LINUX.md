@@ -42,8 +42,8 @@ Binaries are written to `target/release/{r3x-app,r3x-daemon,r3x}`.
 
 ## 3. Packaging (`.deb`, AppImage / Portable Tarball, RPM Spec)
 
-- **Debian package:** `./packaging/linux/build-deb.sh` -> `dist/r3x_0.1.0_<arch>.deb` (includes `dev.rexy.r3x.desktop`, `dev.rexy.r3x.metainfo.xml`, and `resources/core-manifests/`).
-- **AppImage / Portable Tarball:** `./packaging/linux/build-appimage.sh` -> `dist/R3X-0.1.0-<arch>.AppImage` (when `appimagetool` is installed) or `dist/r3x-0.1.0-linux-<arch>-portable.tar.gz`.
+- **Debian package:** `./packaging/linux/build-deb.sh` -> `dist/r3x_1.2.0_<arch>.deb` (includes `dev.rexy.r3x.desktop`, `dev.rexy.r3x.metainfo.xml`, bundled `cores/`, and `resources/core-manifests/`).
+- **AppImage / Portable Tarball:** `./packaging/linux/build-appimage.sh` -> `dist/R3X-1.2.0-<arch>.AppImage` (when `appimagetool` is installed) or `dist/r3x-1.2.0-linux-<arch>-portable.tar.gz`.
 - **RPM:** `packaging/linux/r3x.spec` installs all three binaries plus `.desktop` and `.metainfo.xml` descriptors.
 
 ## 4. Verification Status Note

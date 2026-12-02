@@ -39,12 +39,46 @@ impl PerformanceProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     System,
     En,
     Ru,
+    Uk,
+    Be,
+    Kk,
+    Custom(String),
+}
+
+impl Language {
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::System => "system",
+            Self::En => "en",
+            Self::Ru => "ru",
+            Self::Uk => "uk",
+            Self::Be => "be",
+            Self::Kk => "kk",
+            Self::Custom(code) => code.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_code(raw: &str) -> Self {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let primary = trimmed.split(['-', '_']).next().unwrap_or("");
+        match primary {
+            "" | "system" | "auto" => Self::System,
+            "en" => Self::En,
+            "ru" => Self::Ru,
+            "uk" | "ua" => Self::Uk,
+            "be" | "by" => Self::Be,
+            "kk" | "kz" => Self::Kk,
+            _ => Self::Custom(trimmed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +138,11 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
+        #[cfg(target_os = "android")]
+        let default_mode = ConnectionMode::Tun;
+        #[cfg(not(target_os = "android"))]
+        let default_mode = ConnectionMode::SystemProxy;
+
         Self {
             theme_mode: ThemeMode::Dark,
             accent: AccentConfig::Default,
@@ -111,7 +150,7 @@ impl Default for AppSettings {
             language: Language::System,
             interface_mode: InterfaceMode::Advanced,
             performance_profile: PerformanceProfile::Balanced,
-            preferred_connection_mode: ConnectionMode::Tun,
+            preferred_connection_mode: default_mode,
             global_core_preference: CorePreference::Auto,
             selected_profile_id: None,
             auto_reconnect: true,

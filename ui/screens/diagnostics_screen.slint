@@ -1,54 +1,60 @@
-import { FilledButton, MaterialText, OutlineButton } from "@material";
+import { FilledButton, MaterialText, OutlineButton, ScrollView } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons } from "../tokens/icons.slint";
 import { R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { ExpressiveCard, SurfaceTier } from "../components/expressive_card.slint";
 import { ConnectedSegmentedGroup } from "../components/connected_button_group.slint";
 import { StackedListItem, StackPosition } from "../components/stacked_list.slint";
 import { StatusPill, StatusTone } from "../components/status_badge.slint";
 import { TrafficAreaChart } from "../components/traffic_chart.slint";
 import { EmptyStateView } from "../components/empty_error_state.slint";
-import { R3xKeyValueRow, R3xTextField } from "../components/input_fields.slint";
+import { R3xFilterChip, R3xKeyValueRow, R3xTextField } from "../components/input_fields.slint";
 
 export component DiagnosticsScreen {
     in property <bool> is_desktop: true;
 
     VerticalLayout {
-        spacing: R3xMetrics.space_lg;
+        width: 100%;
+        height: 100%;
+        padding: root.is_desktop ? R3xMetrics.page_desktop : R3xMetrics.page_mobile;
+        spacing: R3xMetrics.space_md;
 
-        HorizontalLayout {
+        if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             alignment: space_between;
             spacing: R3xMetrics.space_md;
 
             VerticalLayout {
                 spacing: 2px;
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Диагностика и мониторинг" : "Diagnostics & Telemetry";
+                    text: R3xI18n.t("diag.title");
                     style: R3xTypography.headline_md;
                     color: R3xPalette.on_surface;
                 }
                 MaterialText {
-                    text: R3xAppState.is_ru
-                        ? "Мониторинг в реальном времени, 16 проверок Network Doctor и очищенные журналы"
-                        : "Real-time metrics, 16-point Network Doctor, and redacted LogHub streams";
+                    text: R3xI18n.t("diag.desc");
                     style: R3xTypography.body_md;
                     color: R3xPalette.on_surface_variant;
                 }
             }
 
             if R3xAppState.diagnostics_tab == 1 : HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 OutlineButton {
-                    text: R3xAppState.is_ru ? "Отчёт (скрыты секреты)" : "Redacted Report";
+                    height: 40px;
+                    text: R3xI18n.t("diag.redacted_report");
                     icon: R3xIcons.content_copy;
                     clicked => { R3xAppState.export_doctor_report(); }
                 }
                 FilledButton {
+                    height: 40px;
                     text: R3xAppState.doctor_running
-                        ? (R3xAppState.is_ru ? "Проверка..." : "Running...")
-                        : (R3xAppState.is_ru ? "Запустить 16 проверок" : "Run 16 checks");
+                        ? (R3xI18n.t("diag.running"))
+                        : (R3xI18n.t("diag.run_16"));
                     icon: R3xIcons.monitoring;
                     enabled: !R3xAppState.doctor_running;
                     clicked => { R3xAppState.run_network_doctor(); }
@@ -56,15 +62,55 @@ export component DiagnosticsScreen {
             }
         }
 
-        // 6 Diagnostics Tabs
-        ConnectedSegmentedGroup {
+        if !root.is_desktop : VerticalLayout {
+            vertical_stretch: 0;
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            MaterialText {
+                text: R3xI18n.t("nav.diagnostics");
+                style: R3xTypography.headline_md;
+                color: R3xPalette.on_surface;
+            }
+            MaterialText {
+                text: R3xI18n.t("diag.desc_short");
+                style: R3xTypography.body_sm;
+                color: R3xPalette.on_surface_variant;
+                wrap: word_wrap;
+            }
+
+            if R3xAppState.diagnostics_tab == 1 : HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_sm;
+                FilledButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xAppState.doctor_running
+                        ? (R3xI18n.t("diag.running"))
+                        : (R3xI18n.t("diag.run_short"));
+                    icon: R3xIcons.monitoring;
+                    enabled: !R3xAppState.doctor_running;
+                    clicked => { R3xAppState.run_network_doctor(); }
+                }
+                OutlineButton {
+                    height: 40px;
+                    text: R3xI18n.t("diag.report_short");
+                    icon: R3xIcons.content_copy;
+                    clicked => { R3xAppState.export_doctor_report(); }
+                }
+            }
+        }
+
+        // 6 Diagnostics Tabs (Desktop segmented bar; Mobile horizontal scrollable chips)
+        if root.is_desktop : ConnectedSegmentedGroup {
+            vertical_stretch: 0;
             items: [
-                { id: "mon", label: R3xAppState.is_ru ? "Мониторинг" : "Monitoring", enabled: true, disabled_reason: "" },
+                { id: "mon", label: R3xI18n.t("diag.tab_monitoring"), enabled: true, disabled_reason: "" },
                 { id: "doc", label: "Network Doctor", enabled: true, disabled_reason: "" },
-                { id: "core_log", label: R3xAppState.is_ru ? "Ядра" : "Core Logs", enabled: true, disabled_reason: "" },
-                { id: "sub_log", label: R3xAppState.is_ru ? "Подписки" : "Sub Logs", enabled: true, disabled_reason: "" },
-                { id: "app_log", label: R3xAppState.is_ru ? "Приложение" : "App Logs", enabled: true, disabled_reason: "" },
-                { id: "plat_log", label: R3xAppState.is_ru ? "Платформа" : "Platform", enabled: true, disabled_reason: "" },
+                { id: "core_log", label: R3xI18n.t("diag.tab_core_logs"), enabled: true, disabled_reason: "" },
+                { id: "sub_log", label: R3xI18n.t("diag.tab_sub_logs"), enabled: true, disabled_reason: "" },
+                { id: "app_log", label: R3xI18n.t("diag.tab_app_logs"), enabled: true, disabled_reason: "" },
+                { id: "plat_log", label: R3xI18n.t("diag.tab_platform"), enabled: true, disabled_reason: "" },
             ];
             current_index <=> R3xAppState.diagnostics_tab;
             selected(idx, _id) => {
@@ -75,11 +121,45 @@ export component DiagnosticsScreen {
             }
         }
 
-        // Tab 0: Real-Time Monitoring
+        if !root.is_desktop : VerticalLayout {
+            vertical_stretch: 0;
+            spacing: R3xMetrics.space_xs;
+
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_xs;
+                R3xFilterChip { stretch: true; label: R3xI18n.t("diag.tab_monitor_short"); selected: R3xAppState.diagnostics_tab == 0; clicked => { R3xAppState.diagnostics_tab = 0; } }
+                R3xFilterChip { stretch: true; label: "Doctor"; selected: R3xAppState.diagnostics_tab == 1; clicked => { R3xAppState.diagnostics_tab = 1; } }
+                R3xFilterChip { stretch: true; label: R3xI18n.t("onboarding.kv_cores"); selected: R3xAppState.diagnostics_tab == 2; clicked => { R3xAppState.diagnostics_tab = 2; R3xAppState.refresh_logs(); } }
+            }
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_xs;
+                R3xFilterChip { stretch: true; label: R3xI18n.t("nav.subscriptions_short"); selected: R3xAppState.diagnostics_tab == 3; clicked => { R3xAppState.diagnostics_tab = 3; R3xAppState.refresh_logs(); } }
+                R3xFilterChip { stretch: true; label: R3xI18n.t("diag.tab_app_short"); selected: R3xAppState.diagnostics_tab == 4; clicked => { R3xAppState.diagnostics_tab = 4; R3xAppState.refresh_logs(); } }
+                R3xFilterChip { stretch: true; label: R3xI18n.t("diag.tab_platform"); selected: R3xAppState.diagnostics_tab == 5; clicked => { R3xAppState.diagnostics_tab = 5; R3xAppState.refresh_logs(); } }
+            }
+        }
+
+        diag_scroll := ScrollView {
+            min_width: 0px;
+            vertical_stretch: 1;
+            horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+            content_height: diag_body.preferred_height;
+            content_width: diag_scroll.visible_width;
+
+            diag_body := VerticalLayout {
+                width: diag_scroll.visible_width;
+                alignment: start;
+                spacing: R3xMetrics.space_lg;
+
+                // Tab 0: Real-Time Monitoring
         if R3xAppState.diagnostics_tab == 0 : VerticalLayout {
+            alignment: start;
             spacing: R3xMetrics.space_md;
 
             HorizontalLayout {
+                vertical_stretch: 0;
                 alignment: space_between;
                 spacing: R3xMetrics.space_md;
 
@@ -96,9 +176,10 @@ export component DiagnosticsScreen {
                 }
 
                 OutlineButton {
+                    height: 40px;
                     text: R3xAppState.monitoring_paused
-                        ? (R3xAppState.is_ru ? "Возобновить" : "Resume")
-                        : (R3xAppState.is_ru ? "Пауза" : "Pause");
+                        ? (R3xI18n.t("diag.resume"))
+                        : (R3xI18n.t("diag.pause"));
                     icon: R3xAppState.monitoring_paused ? R3xIcons.play_arrow : R3xIcons.pause;
                     clicked => { R3xAppState.toggle_monitoring_pause(); }
                 }
@@ -111,14 +192,15 @@ export component DiagnosticsScreen {
 
                 TrafficAreaChart {
                     has_data: R3xAppState.has_traffic_data;
-                    empty_label: R3xAppState.is_ru ? "Подключите туннель для сбора графика трафика" : "Start a tunnel connection to record throughput graph";
+                    empty_label: R3xI18n.t("diag.chart_empty");
                     download_stroke_commands: R3xAppState.download_stroke_path;
                     download_fill_commands: R3xAppState.download_fill_path;
                     upload_stroke_commands: R3xAppState.upload_stroke_path;
                 }
             }
 
-            HorizontalLayout {
+            if root.is_desktop : HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_md;
 
                 ExpressiveCard {
@@ -126,10 +208,11 @@ export component DiagnosticsScreen {
                     corner_radius: R3xMetrics.radius_xl;
                     content_padding: R3xMetrics.space_lg;
                     VerticalLayout {
+                        alignment: start;
                         spacing: R3xMetrics.space_sm;
-                        MaterialText { text: R3xAppState.is_ru ? "Процесс UI (R3X)" : "R3X UI Process (sysinfo)"; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
-                        R3xKeyValueRow { label: "Memory RSS"; value: R3xAppState.ui_ram_text; monospace: true; }
-                        R3xKeyValueRow { label: "CPU Usage"; value: R3xAppState.ui_cpu_text; monospace: true; }
+                        MaterialText { text: R3xI18n.t("diag.ui_process"); style: R3xTypography.title_md; color: R3xPalette.on_surface; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.memory_rss"); value: R3xAppState.ui_ram_text; monospace: true; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.cpu_usage"); value: R3xAppState.ui_cpu_text; monospace: true; }
                     }
                 }
 
@@ -138,10 +221,40 @@ export component DiagnosticsScreen {
                     corner_radius: R3xMetrics.radius_xl;
                     content_padding: R3xMetrics.space_lg;
                     VerticalLayout {
+                        alignment: start;
                         spacing: R3xMetrics.space_sm;
-                        MaterialText { text: R3xAppState.is_ru ? "Процесс сетевого ядра" : "Active Core Subprocess"; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
-                        R3xKeyValueRow { label: "Memory RSS"; value: R3xAppState.core_ram_text; monospace: true; }
-                        R3xKeyValueRow { label: "CPU Usage"; value: R3xAppState.core_cpu_text; monospace: true; }
+                        MaterialText { text: R3xI18n.t("diag.core_process"); style: R3xTypography.title_md; color: R3xPalette.on_surface; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.memory_rss"); value: R3xAppState.core_ram_text; monospace: true; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.cpu_usage"); value: R3xAppState.core_cpu_text; monospace: true; }
+                    }
+                }
+            }
+
+            if !root.is_desktop : VerticalLayout {
+                alignment: start;
+                spacing: R3xMetrics.space_sm;
+
+                ExpressiveCard {
+                    corner_radius: R3xMetrics.radius_xl;
+                    content_padding: R3xMetrics.space_lg;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: R3xMetrics.space_sm;
+                        MaterialText { text: R3xI18n.t("diag.ui_process"); style: R3xTypography.title_md; color: R3xPalette.on_surface; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.memory_rss"); value: R3xAppState.ui_ram_text; monospace: true; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.cpu_usage"); value: R3xAppState.ui_cpu_text; monospace: true; }
+                    }
+                }
+
+                ExpressiveCard {
+                    corner_radius: R3xMetrics.radius_xl;
+                    content_padding: R3xMetrics.space_lg;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: R3xMetrics.space_sm;
+                        MaterialText { text: R3xI18n.t("diag.core_process"); style: R3xTypography.title_md; color: R3xPalette.on_surface; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.memory_rss"); value: R3xAppState.core_ram_text; monospace: true; }
+                        R3xKeyValueRow { label: R3xI18n.t("diag.cpu_usage"); value: R3xAppState.core_cpu_text; monospace: true; }
                     }
                 }
             }
@@ -149,25 +262,26 @@ export component DiagnosticsScreen {
 
         // Tab 1: Network Doctor (16 checks)
         if R3xAppState.diagnostics_tab == 1 : VerticalLayout {
+            alignment: start;
             spacing: R3xMetrics.space_md;
 
             MaterialText {
                 text: R3xAppState.doctor_summary;
                 style: R3xTypography.body_md;
                 color: R3xPalette.on_surface_variant;
+                wrap: word_wrap;
             }
 
             if R3xAppState.diagnostic_checks.length == 0 : EmptyStateView {
                 icon: R3xIcons.monitoring;
                 title: "Network Doctor";
-                description: R3xAppState.is_ru
-                    ? "Нажмите «Запустить 16 проверок» для реальной диагностики TCP, DNS, TLS, ядер, TUN, системного прокси, портов и адаптеров."
-                    : "Run all 16 genuine checks (Internet TCP, DNS resolution, Server & TLS handshake, Core health, Config validity, TUN, System Proxy, Routing, IPv4/IPv6, DNS leaks, Adapter conflicts, Permissions, Ports).";
-                action_label: R3xAppState.is_ru ? "Запустить проверки" : "Run Network Doctor";
+                description: R3xI18n.t("diag.doctor_empty_desc");
+                action_label: R3xI18n.t("diag.doctor_empty_action");
                 action_clicked => { R3xAppState.run_network_doctor(); }
             }
 
             VerticalLayout {
+                alignment: start;
                 spacing: R3xMetrics.space_xs;
                 for chk[idx] in R3xAppState.diagnostic_checks : StackedListItem {
                     position: R3xAppState.diagnostic_checks.length == 1 ? StackPosition.only
@@ -184,7 +298,7 @@ export component DiagnosticsScreen {
                         VerticalLayout {
                             horizontal_stretch: 1;
                             spacing: 2px;
-                            MaterialText { text: chk.title; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
+                            MaterialText { text: chk.title; style: R3xTypography.title_md; color: R3xPalette.on_surface; wrap: word_wrap; }
                             MaterialText { text: chk.summary; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; wrap: word_wrap; }
                             if chk.suggested_action != "" : MaterialText {
                                 text: "→ " + chk.suggested_action;
@@ -195,8 +309,9 @@ export component DiagnosticsScreen {
                         }
 
                         HorizontalLayout {
+                            vertical_stretch: 0;
                             spacing: R3xMetrics.space_sm;
-                            MaterialText { text: chk.duration_text; style: R3xTypography.mono_sm; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
+                            if root.is_desktop : MaterialText { text: chk.duration_text; style: R3xTypography.mono_sm; color: R3xPalette.on_surface_variant; vertical_alignment: center; }
                             VerticalLayout {
                                 alignment: center;
                                 StatusPill {
@@ -215,25 +330,78 @@ export component DiagnosticsScreen {
 
         // Tabs 2..=5: Redacted Log Viewers
         if R3xAppState.diagnostics_tab >= 2 : VerticalLayout {
+            alignment: start;
             spacing: R3xMetrics.space_md;
 
-            HorizontalLayout {
+            if root.is_desktop : HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 R3xTextField {
                     horizontal_stretch: 1;
-                    placeholder: R3xAppState.is_ru ? "Поиск по журналам..." : "Filter logs (all secrets redacted)...";
+                    placeholder: R3xI18n.t("diag.log_search_ph");
                     text <=> R3xAppState.log_search;
                     edited(_t) => { R3xAppState.refresh_logs(); }
                 }
-                OutlineButton {
-                    text: R3xAppState.is_ru ? "Обновить" : "Refresh";
-                    icon: R3xIcons.refresh;
-                    clicked => { R3xAppState.refresh_logs(); }
+                VerticalLayout {
+                    alignment: end;
+                    HorizontalLayout {
+                        vertical_stretch: 0;
+                        spacing: R3xMetrics.space_xs;
+                        OutlineButton {
+                            height: 46px;
+                            text: R3xI18n.t("common.refresh");
+                            icon: R3xIcons.refresh;
+                            clicked => { R3xAppState.refresh_logs(); }
+                        }
+                        OutlineButton {
+                            height: 46px;
+                            text: R3xI18n.t("common.copy");
+                            icon: R3xIcons.content_copy;
+                            clicked => { R3xAppState.export_logs(); }
+                        }
+                        OutlineButton {
+                            height: 46px;
+                            text: R3xI18n.t("common.clear");
+                            icon: R3xIcons.delete;
+                            clicked => { R3xAppState.clear_logs(); }
+                        }
+                    }
                 }
-                OutlineButton {
-                    text: R3xAppState.is_ru ? "Очистить" : "Clear";
-                    icon: R3xIcons.delete;
-                    clicked => { R3xAppState.clear_logs(); }
+            }
+
+            if !root.is_desktop : VerticalLayout {
+                alignment: start;
+                spacing: R3xMetrics.space_sm;
+
+                R3xTextField {
+                    placeholder: R3xI18n.t("diag.log_search_short_ph");
+                    text <=> R3xAppState.log_search;
+                    edited(_t) => { R3xAppState.refresh_logs(); }
+                }
+                HorizontalLayout {
+                    vertical_stretch: 0;
+                    spacing: R3xMetrics.space_xs;
+                    OutlineButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("common.refresh");
+                        icon: R3xIcons.refresh;
+                        clicked => { R3xAppState.refresh_logs(); }
+                    }
+                    OutlineButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("common.copy_short");
+                        icon: R3xIcons.content_copy;
+                        clicked => { R3xAppState.export_logs(); }
+                    }
+                    OutlineButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("common.clear_short");
+                        icon: R3xIcons.delete;
+                        clicked => { R3xAppState.clear_logs(); }
+                    }
                 }
             }
 
@@ -242,11 +410,13 @@ export component DiagnosticsScreen {
                 outlined: true;
                 corner_radius: R3xMetrics.radius_xl;
                 content_padding: R3xMetrics.space_lg;
+                min_height: 220px;
 
                 VerticalLayout {
+                    alignment: start;
                     spacing: 6px;
                     if R3xAppState.log_lines.length == 0 : MaterialText {
-                        text: R3xAppState.is_ru ? "Нет записей в этой категории." : "No log entries in this category yet.";
+                        text: R3xI18n.t("diag.logs_empty");
                         style: R3xTypography.body_md;
                         color: R3xPalette.on_surface_variant;
                     }
@@ -259,6 +429,8 @@ export component DiagnosticsScreen {
                         wrap: word_wrap;
                     }
                 }
+            }
+        }
             }
         }
     }

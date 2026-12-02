@@ -25,12 +25,16 @@ export component StackedListItem {
         ? root.outer_radius
         : R3xMetrics.radius_inner;
 
+    min_width: 0px;
     min_height: root.min_item_height;
+    vertical_stretch: 0;
     accessible-role: list-item;
     accessible-item-selectable: root.clickable;
     accessible-item-selected: root.selected;
 
     Rectangle {
+        width: 100%;
+        height: 100%;
         background: root.selected ? R3xPalette.primary_container : R3xPalette.surface_container_low;
         border_top_left_radius: root.top_r;
         border_top_right_radius: root.top_r;

@@ -22,7 +22,7 @@
     "supports_stats": false,
     "supports_dns": false
   },
-  "limitations": ["Desktop proxy mode via external Brook client (Wave 3)."],
+  "limitations": ["Desktop proxy mode via Brook standalone client."],
   "integration_type": "external_binary",
   "changelog_summary": "Brook multi-transport proxy client."
 }

@@ -1,58 +1,257 @@
-import { FilledButton, MaterialText, OutlineButton } from "@material";
+import { FilledButton, LinearProgressIndicator, MaterialText, OutlineButton } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons } from "../tokens/icons.slint";
-import { R3xAppState } from "../state/app_state.slint";
+import { CoreRow, R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { ExpressiveCard, SurfaceTier } from "../components/expressive_card.slint";
 import { StackedListItem, StackPosition } from "../components/stacked_list.slint";
 import { CompactTag, StatusPill, StatusTone } from "../components/status_badge.slint";
 import { R3xKeyValueRow } from "../components/input_fields.slint";
 
+component CoreDetailCard inherits ExpressiveCard {
+    in property <CoreRow> core;
+    in property <bool> is_desktop: true;
+
+    tier: SurfaceTier.high;
+    corner_radius: R3xMetrics.radius_hero;
+    content_padding: root.is_desktop ? R3xMetrics.space_xl : R3xMetrics.space_lg;
+    min_width: 0px;
+
+    VerticalLayout {
+        width: 100%;
+        min_width: 0px;
+        alignment: start;
+        spacing: R3xMetrics.space_md;
+
+        HorizontalLayout {
+            vertical_stretch: 0;
+            alignment: space_between;
+            spacing: R3xMetrics.space_sm;
+
+            MaterialText {
+                min_width: 0px;
+                horizontal_stretch: 1;
+                text: root.core.name;
+                style: R3xTypography.headline_sm;
+                color: R3xPalette.on_surface;
+                vertical_alignment: center;
+                overflow: elide;
+            }
+            StatusPill {
+                label: root.core.install_status;
+                tone: root.core.is_installed ? StatusTone.success : StatusTone.neutral;
+            }
+        }
+
+        R3xKeyValueRow { label: R3xI18n.t("cores.core_id"); value: root.core.id; monospace: true; }
+        R3xKeyValueRow { label: R3xI18n.t("cores.version"); value: root.core.version; monospace: true; }
+        R3xKeyValueRow { label: R3xI18n.t("cores.license"); value: root.core.license; }
+        R3xKeyValueRow { label: R3xI18n.t("cores.platforms"); value: root.core.platforms_text; }
+        R3xKeyValueRow { label: R3xI18n.t("cores.install_state"); value: root.core.install_status; }
+        R3xKeyValueRow { label: R3xI18n.t("cores.path"); value: root.core.binary_path; monospace: true; }
+
+        if root.core.limitations != "" : MaterialText {
+            min_width: 0px;
+            text: root.core.limitations;
+            style: R3xTypography.body_sm;
+            color: R3xPalette.on_surface_variant;
+            wrap: word_wrap;
+        }
+
+        HorizontalLayout {
+            vertical_stretch: 0;
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            if root.core.can_auto_download : FilledButton {
+                height: 40px;
+                horizontal_stretch: root.is_desktop ? 0 : 1;
+                enabled: !R3xAppState.core_install_busy;
+                text: root.core.is_installed
+                    ? (R3xI18n.t("cores.update"))
+                    : (R3xI18n.t("cores.install"));
+                icon: R3xIcons.download;
+                clicked => { R3xAppState.install_core(root.core.id); }
+            }
+
+            OutlineButton {
+                height: 40px;
+                horizontal_stretch: root.is_desktop ? 0 : 1;
+                enabled: !R3xAppState.core_install_busy;
+                text: R3xI18n.t("cores.from_file");
+                icon: R3xIcons.storage;
+                clicked => { R3xAppState.open_modal("install_core_local"); }
+            }
+        }
+
+        HorizontalLayout {
+            vertical_stretch: 0;
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            OutlineButton {
+                height: 40px;
+                horizontal_stretch: root.is_desktop ? 0 : 1;
+                text: root.core.is_preferred
+                    ? (R3xI18n.t("cores.reset_auto"))
+                    : (R3xI18n.t("cores.prefer"));
+                icon: R3xIcons.check_circle;
+                clicked => { R3xAppState.set_preferred_core(root.core.id); }
+            }
+
+            if root.core.is_installed && !root.core.is_bundled : OutlineButton {
+                height: 40px;
+                horizontal_stretch: root.is_desktop ? 0 : 1;
+                enabled: !R3xAppState.core_install_busy;
+                text: R3xI18n.t("cores.uninstall");
+                icon: R3xIcons.delete;
+                clicked => { R3xAppState.uninstall_core(root.core.id); }
+            }
+        }
+    }
+}
+
 export component CoreManagerScreen {
     in property <bool> is_desktop: true;
 
     VerticalLayout {
+        alignment: start;
         spacing: R3xMetrics.space_lg;
 
-        HorizontalLayout {
+        if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             alignment: space_between;
             spacing: R3xMetrics.space_md;
 
             VerticalLayout {
                 spacing: 2px;
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Менеджер сетевых ядер" : "Core Manager";
+                    text: R3xI18n.t("cores.title");
                     style: R3xTypography.headline_md;
                     color: R3xPalette.on_surface;
                 }
                 MaterialText {
-                    text: (R3xAppState.is_ru ? "Режим выбора: " : "Selection policy: ") + R3xAppState.global_core_pref_label;
+                    text: (R3xI18n.t("cores.policy_prefix")) + R3xAppState.global_core_pref_label;
                     style: R3xTypography.body_md;
                     color: R3xPalette.on_surface_variant;
                 }
             }
 
             HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 OutlineButton {
-                    text: R3xAppState.is_ru ? "Автовыбор (Smart)" : "Reset to Auto";
+                    height: 40px;
+                    text: R3xI18n.t("cores.reset_auto");
                     icon: R3xIcons.brightness_auto;
                     clicked => { R3xAppState.reset_core_auto(); }
                 }
-                FilledButton {
-                    text: R3xAppState.is_ru ? "Проверить ядра" : "Re-verify installed";
+                OutlineButton {
+                    height: 40px;
+                    text: R3xI18n.t("cores.verify");
                     icon: R3xIcons.verified_user;
+                    clicked => { R3xAppState.verify_cores_clicked(); }
+                }
+                FilledButton {
+                    height: 40px;
+                    enabled: !R3xAppState.core_install_busy;
+                    text: R3xI18n.t("cores.update_recommended");
+                    icon: R3xIcons.download;
+                    clicked => { R3xAppState.install_recommended_cores(); }
+                }
+            }
+        }
+
+        if !root.is_desktop : VerticalLayout {
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            VerticalLayout {
+                spacing: 2px;
+                MaterialText {
+                    text: R3xI18n.t("cores.title");
+                    style: R3xTypography.headline_md;
+                    color: R3xPalette.on_surface;
+                }
+                MaterialText {
+                    text: (R3xI18n.t("cores.policy_short_prefix")) + R3xAppState.global_core_pref_label;
+                    style: R3xTypography.body_sm;
+                    color: R3xPalette.on_surface_variant;
+                    wrap: word_wrap;
+                }
+            }
+
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_xs;
+                FilledButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    enabled: !R3xAppState.core_install_busy;
+                    text: R3xI18n.t("cores.update_short");
+                    icon: R3xIcons.download;
+                    clicked => { R3xAppState.install_recommended_cores(); }
+                }
+                OutlineButton {
+                    height: 40px;
+                    text: R3xI18n.t("common.auto");
+                    clicked => { R3xAppState.reset_core_auto(); }
+                }
+                OutlineButton {
+                    height: 40px;
+                    text: R3xI18n.t("cores.verify");
                     clicked => { R3xAppState.verify_cores_clicked(); }
                 }
             }
         }
 
+        if R3xAppState.core_install_busy || R3xAppState.core_install_status != "" : ExpressiveCard {
+            tier: SurfaceTier.low;
+            corner_radius: R3xMetrics.radius_xl;
+            content_padding: R3xMetrics.space_md;
+
+            VerticalLayout {
+                alignment: start;
+                spacing: R3xMetrics.space_xs;
+
+                HorizontalLayout {
+                    vertical_stretch: 0;
+                    spacing: R3xMetrics.space_sm;
+                    alignment: space_between;
+                    MaterialText {
+                        horizontal_stretch: 1;
+                        text: R3xAppState.core_install_status;
+                        style: R3xTypography.body_md;
+                        color: R3xPalette.on_surface;
+                        wrap: word_wrap;
+                    }
+                    if R3xAppState.core_install_busy : StatusPill {
+                        label: R3xI18n.t("cores.downloading");
+                        tone: StatusTone.primary;
+                    }
+                }
+                if R3xAppState.core_install_busy : LinearProgressIndicator {
+                    indeterminate: true;
+                }
+            }
+        }
+
+        // Mobile Inline Selected Core Actions Card
+        if !root.is_desktop : CoreDetailCard {
+            core: R3xAppState.selected_core;
+            is_desktop: false;
+        }
+
         HorizontalLayout {
+            vertical_stretch: 0;
             spacing: R3xMetrics.space_lg;
 
             // Core Inventory List
             VerticalLayout {
+                min_width: 0px;
+                alignment: start;
                 horizontal_stretch: 7;
                 spacing: R3xMetrics.space_xs;
 
@@ -67,20 +266,23 @@ export component CoreManagerScreen {
                     HorizontalLayout {
                         horizontal_stretch: 1;
                         alignment: space_between;
-                        spacing: R3xMetrics.space_md;
+                        spacing: R3xMetrics.space_sm;
 
                         VerticalLayout {
+                            min_width: 0px;
                             horizontal_stretch: 1;
                             spacing: 2px;
                             HorizontalLayout {
-                                spacing: R3xMetrics.space_sm;
-                                MaterialText { text: core.name; style: R3xTypography.title_md; color: R3xPalette.on_surface; vertical_alignment: center; }
-                                if core.is_preferred : CompactTag { text: "Preferred"; tone: StatusTone.primary; }
+                                spacing: R3xMetrics.space_xs;
+                                MaterialText { min_width: 0px; horizontal_stretch: 1; text: core.name; style: R3xTypography.title_md; color: R3xPalette.on_surface; vertical_alignment: center; overflow: elide; }
+                                if core.is_preferred : CompactTag { text: R3xI18n.t("cores.preferred_tag"); tone: StatusTone.primary; }
                             }
                             MaterialText {
-                                text: "v" + core.version + " · " + core.license + " · " + core.protocols_count + " protocols · " + core.platforms_text;
+                                min_width: 0px;
+                                text: "v" + core.version + " · " + core.license;
                                 style: R3xTypography.body_sm;
                                 color: R3xPalette.on_surface_variant;
+                                overflow: elide;
                             }
                         }
 
@@ -95,43 +297,15 @@ export component CoreManagerScreen {
                 }
             }
 
-            // Selected Core Details Pane
-            if root.is_desktop : ExpressiveCard {
+            // Selected Core Details Pane (Desktop — compact & top-aligned)
+            if root.is_desktop : VerticalLayout {
+                min_width: 0px;
                 horizontal_stretch: 5;
-                tier: SurfaceTier.high;
-                corner_radius: R3xMetrics.radius_hero;
-                content_padding: R3xMetrics.space_xl;
+                alignment: start;
 
-                VerticalLayout {
-                    spacing: R3xMetrics.space_md;
-                    for core in R3xAppState.cores : VerticalLayout {
-                        if core.id == R3xAppState.selected_core_id : VerticalLayout {
-                            spacing: R3xMetrics.space_md;
-                            MaterialText { text: core.name; style: R3xTypography.headline_sm; color: R3xPalette.on_surface; }
-                            R3xKeyValueRow { label: "Core ID"; value: core.id; monospace: true; }
-                            R3xKeyValueRow { label: "Manifest Version"; value: core.version; monospace: true; }
-                            R3xKeyValueRow { label: "License"; value: core.license; }
-                            R3xKeyValueRow { label: "Platforms"; value: core.platforms_text; }
-                            R3xKeyValueRow { label: "Install State"; value: core.install_status; }
-                            R3xKeyValueRow { label: "Binary Path"; value: core.binary_path; monospace: true; }
-
-                            MaterialText {
-                                text: core.limitations;
-                                style: R3xTypography.body_sm;
-                                color: R3xPalette.on_surface_variant;
-                                wrap: word_wrap;
-                            }
-
-                            HorizontalLayout {
-                                spacing: R3xMetrics.space_sm;
-                                FilledButton {
-                                    text: R3xAppState.is_ru ? "Предпочитать это ядро" : "Prefer this core";
-                                    icon: R3xIcons.check_circle;
-                                    clicked => { R3xAppState.set_preferred_core(core.id); }
-                                }
-                            }
-                        }
-                    }
+                CoreDetailCard {
+                    core: R3xAppState.selected_core;
+                    is_desktop: true;
                 }
             }
         }

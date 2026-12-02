@@ -22,7 +22,7 @@
     "supports_stats": true,
     "supports_dns": true
   },
-  "limitations": ["TUN VPN mode; supports AmneziaWG 1.0/1.5/2.0 header & junk obfuscation (Wave 3)."],
+  "limitations": ["TUN VPN mode; supports AmneziaWG 1.0/1.5/2.0 header and junk obfuscation."],
   "integration_type": "external_binary",
   "changelog_summary": "DPI-resistant WireGuard fork with Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5 obfuscation."
 }

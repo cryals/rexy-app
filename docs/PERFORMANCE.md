@@ -23,22 +23,22 @@ Release profile (`Cargo.toml`): `opt-level = 3`, `lto = "thin"`, `codegen-units 
 
 | Artifact / Executable | Exact Size (Bytes) | Size (MiB) | Platform / Role |
 |---|---|---|---|
-| `r3x-app.exe` | `32,522,240` | `31.02` MiB | Native Slint 1.19 GUI (`x86_64-pc-windows-msvc`) |
-| `r3x-daemon.exe` | `10,594,816` | `10.10` MiB | Background IPC daemon + 19 core adapters |
-| `r3x.exe` | `10,246,656` | `9.77` MiB | Headless CLI (`--json` automation) |
-| `r3x-0.1.0-windows-x86_64-portable.zip` | `22,233,141` | `21.20` MiB | Portable ZIP bundle (EXEs + manifests + licenses) |
-| `r3x-0.1.0-android-arm64-debug.apk` | `137,714,711` | `131.33` MiB | Unstripped debug ARM64 APK (`libr3x_app_lib.so` unstripped debug = `129,296,464` bytes) |
+| `r3x-app.exe` | `36,761,600` | `35.06` MiB | Native Slint 1.19 GUI (`x86_64-pc-windows-msvc`) |
+| `r3x-daemon.exe` | `10,748,416` | `10.25` MiB | Background IPC daemon + 19 core adapters |
+| `r3x.exe` | `10,357,248` | `9.88` MiB | Headless CLI (`--json` automation) |
+| `r3x-1.2.0-windows-x86_64-portable.zip` | `65,136,404` | `62.12` MiB | Portable ZIP bundle (EXEs + bundled `xray.exe` & `sing-box.exe` + manifests + licenses) |
+| `r3x-1.2.0-android-arm64.apk` | `57,112,120` | `54.47` MiB | Release ARM64 APK (`libr3x_app_lib.so` + bundled `libxray.so`, `libsingbox.so`, `libtun2socks.so`) |
 
 ### CLI Cold-Start Timings (`dist/r3x.exe`)
 
-Measured cleanly with an isolated temporary `R3X_DATA_DIR`:
+Measured cleanly with an isolated temporary `R3X_DATA_DIR` (`2026-12-02` `v1.2.0`):
 
-- `r3x.exe --json version`: `22.85 ms` (`exit=0`)
-- `r3x.exe --json cores list`: `23.76 ms` (`exit=0`)
-- `r3x.exe --json diagnostics run` (real SQLite boot + OS probes): `73.47 ms` (`exit=0`)
+- `r3x.exe --json version`: `344.22 ms` (`exit=0`)
+- `r3x.exe --json cores list`: `206.82 ms` (`exit=0`)
+- `r3x.exe --json diagnostics run` (real SQLite boot + OS probes): `1328.97 ms` (`exit=0`)
 
 ## 3. UI & Telemetry Memory Discipline
 
-- **Live Telemetry (`TelemetryHub`):** Tracks UI and active core child-process CPU% + RSS memory through `sysinfo` rather than synthetic metrics.
+- **Live Telemetry (`TelemetryHub`):** Tracks multi-core normalized UI and active core child-process CPU% (`0–100%`) + RSS memory through `sysinfo` on desktop and `/proc/{pid}/stat` tick deltas on Android rather than synthetic metrics.
 - **Reduced Motion (`R3xMetrics.reduced_motion`):** Collapses shape-morph and panel transition durations to `0ms` cleanly when enabled.
 - **Deferred Measurement:** Multi-hour (`8h–24h`) continuous live proxy/TUN tunnel throughput and battery/soak profiling against external servers have not been executed in automated local CI and remain documented in `docs/KNOWN-LIMITATIONS.md`.

@@ -44,7 +44,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android platform-36 & NDK 27
+      - name: Install Android platform-36 & NDK 30
         run: |
           ANDROID_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(command -v sdkmanager || ls -1 "$ANDROID_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1)"
@@ -54,7 +54,7 @@ jobs:
           fi
           echo "ANDROID_HOME=$ANDROID_ROOT" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
 
       - name: Set up Gradle 8.13 (AGP 8.9.1 compatible)
         uses: gradle/actions/setup-gradle@v4
@@ -62,20 +62,27 @@ jobs:
           gradle-version: "8.13"
 
       - name: Build Android native library and APK
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          export NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/30.0.16248370"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK"
+          export NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android29-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang++"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
           cargo build --lib --target aarch64-linux-android --release --locked
           mkdir -p platform/android/app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/libr3x_app_lib.so platform/android/app/src/main/jniLibs/arm64-v8a/
+          python3 packaging/fetch-bundled-cores.py --platform android --out-dir platform/android/app/src/main/jniLibs/arm64-v8a
           cd platform/android
-          gradle assembleDebug
+          gradle assembleRelease
 
-      - name: Upload Android debug APK
+      - name: Upload Android release APK
         uses: actions/upload-artifact@v4
         with:
-          name: r3x-android-debug-apk
-          path: platform/android/app/build/outputs/apk/debug/*.apk
+          name: r3x-android-arm64-apk
+          path: platform/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: warn

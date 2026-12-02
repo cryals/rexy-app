@@ -2,6 +2,21 @@
 
 All notable engineering milestones in **R3X (Rexy)** (`dev.rexy.r3x`) are documented below.
 
+## [1.2.0] — 2026-12-02
+
+### Key-Based i18n, Bundled Offline Cores, Android `TUN` & Desktop/Mobile UX Overhaul
+- **Key-Based Localization (`src/i18n.rs`, `resources/i18n/*.json`, `ui/tokens/i18n.slint`):** Replaced all static UI/controller strings and `is_ru` branching with `579`-key `en.json` default/fallback localization, complete parity-verified translations for Russian (`ru.json`), Ukrainian (`uk.json`), Belarusian (`be.json`), and Kazakh (`kk.json`), OS locale auto-detection via `sys-locale`, and runtime JSON overrides in `<data_dir>/locales/<code>.json`. Added unit tests verifying key/placeholder parity and guarding against legacy hardcoded language checks.
+- **Bundled Offline Cores (`packaging/fetch-bundled-cores.py`, `crates/r3x-cores/src/manager.rs`):** Bundled `Xray-core` and `sing-box` (`1.14.7`) for instant offline setup inside Windows/Linux/Android distributions alongside onboarding core confirmation (`Bundled`), while keeping optional core downloads (`Mihomo`, etc.) and local archive updates intact with rollback protection.
+- **Full-Device Android `TUN` & `sing-box 1.14` Support (`platform/android/`, `crates/r3x-cores/src/adapters/sing_box.rs`, `src/controller.rs`):**
+  - Bundled `libtun2socks.so` (`arm64-v8a`) alongside `libxray.so` and `libsingbox.so` (`useLegacyPackaging = true`, `extractNativeLibs = true`), wiring `R3xVpnService` (`tun0` FD) -> `libtun2socks.so` -> core SOCKS5/Mixed inbound cleanly.
+  - Updated `SingBoxAdapter` for `sing-box 1.14+` typed `dns.servers` / `action: "sniff"` & `"hijack-dns"` / `default_domain_resolver`, disabling `auto_detect_interface` and replacing `/etc/resolv.conf` `"type": "local"` with explicit UDP `1.1.1.1:53` bootstrap DNS on Android bridged TUN (`NETLINK_ROUTE` & bionic DNS compatibility).
+  - Verified live on physical Xiaomi MI MAX 2 (`arm64-v8a`, SDK 32) across VLESS XHTTP (`Xray-core`) and Hysteria 2 (`sing-box`), routing device browser traffic over `tun0` (`https://2ip.io`) with clean interface and process teardown.
+  - Extended Android VPN consent polling to `45s` (`300 * 150ms`) with instant cancellation callback via `MainActivity.onActivityResult`.
+- **Diagnostics, Reachability & Desktop/Mobile UX Fixes:**
+  - Real ICMP + TLS/QUIC/TCP reachability probes for latency testing (so ISP-blocked nodes do not falsely pass raw SYN checks).
+  - Multi-core normalized CPU% on Desktop and Android (`/proc/{pid}/stat` tick delta in `r3x-diagnostics` bypassing `/proc/stat` SELinux restrictions).
+  - Removed redundant mobile hamburger navigation button; added `← Back` subscreen headers; fixed `RoutingScreen` and `DiagnosticsScreen` scroll clipping; added multi-language `CompactTag` tones; lifted mobile `ExpressiveModal` dialogs above the soft keyboard (`insetsObserverView` + `WindowInsetsAnimation.Callback` + `OnGlobalLayoutListener`); fixed `EmptyStateView` title wrapping, duplicate `+` icon/label on Subscriptions, accessible `#7C4DFF` `on_primary` luminance contrast, Light `System` swatch contrast, and misleading `home.ready_sub` copy.
+
 ## [0.1.0-rc.1] — 2026-11-28 (Waves 1–4 Complete)
 
 ### Wave 4 — Android Integration, Benchmarks, Fuzzing, Packaging, CI/CD & Documentation

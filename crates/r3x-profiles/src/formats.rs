@@ -1,4 +1,4 @@
-use crate::uri::{decode_base64_flexible, parse_profile_uri, split_host_port};
+use crate::uri::{decode_base64_flexible, infer_country_code, parse_profile_uri, split_host_port};
 use chrono::Utc;
 use r3x_domain::{
     AmneziaWgObfuscation, AuthConfig, CorePreference, Endpoint, Profile, ProfileOptions,
@@ -236,6 +236,7 @@ fn parse_sing_box_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile
     };
 
     let now = Utc::now();
+    let country_code = infer_country_code(&name);
     Some(Profile {
         id: Uuid::new_v4(),
         name,
@@ -258,7 +259,7 @@ fn parse_sing_box_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile
         options: ProfileOptions::default(),
         core_preference: CorePreference::Auto,
         favorite: false,
-        country_code: None,
+        country_code,
         city: None,
         latency_ms: None,
         created_at: now,
@@ -309,6 +310,7 @@ fn parse_xray_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile> {
         .unwrap_or(&host)
         .to_owned();
     let now = Utc::now();
+    let country_code = infer_country_code(&name);
     Some(Profile {
         id: Uuid::new_v4(),
         name,
@@ -331,7 +333,7 @@ fn parse_xray_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile> {
         options: ProfileOptions::default(),
         core_preference: CorePreference::Auto,
         favorite: false,
-        country_code: None,
+        country_code,
         city: None,
         latency_ms: None,
         created_at: now,
@@ -466,6 +468,7 @@ fn parse_clash_yaml(
             _ => TransportConfig::RawTcp { header_type: None },
         };
 
+        let country_code = infer_country_code(&name);
         out.push(Profile {
             id: Uuid::new_v4(),
             name,
@@ -496,7 +499,7 @@ fn parse_clash_yaml(
             options: ProfileOptions::default(),
             core_preference: CorePreference::Auto,
             favorite: false,
-            country_code: None,
+            country_code,
             city: None,
             latency_ms: None,
             created_at: now,
@@ -612,6 +615,7 @@ fn parse_wireguard_ini(
         _ => format!("{} ({host})", ptype.display_name()),
     };
     let now = Utc::now();
+    let country_code = infer_country_code(&name);
     let profile = Profile {
         id: Uuid::new_v4(),
         name,
@@ -636,7 +640,7 @@ fn parse_wireguard_ini(
         options: ProfileOptions::default(),
         core_preference: CorePreference::Auto,
         favorite: false,
-        country_code: None,
+        country_code,
         city: None,
         latency_ms: None,
         created_at: now,
@@ -711,6 +715,7 @@ fn parse_openvpn_config(
         _ => format!("OpenVPN ({remote_host})"),
     };
     let now = Utc::now();
+    let country_code = infer_country_code(&name);
     let profile = Profile {
         id: Uuid::new_v4(),
         name,
@@ -743,7 +748,7 @@ fn parse_openvpn_config(
         options: ProfileOptions::default(),
         core_preference: CorePreference::Auto,
         favorite: false,
-        country_code: None,
+        country_code,
         city: None,
         latency_ms: None,
         created_at: now,

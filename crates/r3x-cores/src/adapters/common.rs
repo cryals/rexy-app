@@ -20,7 +20,7 @@ pub(crate) fn resolve_manifest(id: CoreId, default_name: &str, license: &str) ->
     find_manifest(id).unwrap_or_else(|| CoreManifest {
         id,
         name: default_name.to_owned(),
-        version: "0.1.0".to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
         release_source: "https://github.com/cryals/rexy-app".to_owned(),
         license: license.to_owned(),
         supported_platforms: Vec::new(),

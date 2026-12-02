@@ -213,7 +213,8 @@ async fn run_daemon() -> Result<(), R3xError> {
         Arc::clone(&logs),
     ));
 
-    let core_mgr = CoreManager::new(paths.cores_dir.clone(), Some(Arc::clone(&db)));
+    let core_mgr = CoreManager::new(paths.cores_dir.clone(), Some(Arc::clone(&db)))
+        .with_bundled_dir(CoreManager::discover_default_bundled_dir());
     let installed = core_mgr.discover_installed();
     for adapter in create_all_adapters(&core_mgr) {
         let is_inst = installed.contains_key(&adapter.id());

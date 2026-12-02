@@ -24,5 +24,5 @@
   },
   "limitations": ["L3 TUN VPN only (does not expose standalone SOCKS/HTTP proxy without userspace proxy bridge)."],
   "integration_type": "system_service",
-  "changelog_summary": "Kernel/userspace WireGuard L3 tunnel integration (Wave 3)."
+  "changelog_summary": "Kernel and userspace WireGuard L3 tunnel integration."
 }

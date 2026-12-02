@@ -1,9 +1,10 @@
-import { FilledButton, IconButton, MaterialText, OutlineButton } from "@material";
+import { FilledButton, MaterialText, OutlineButton } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons, R3xFlags } from "../tokens/icons.slint";
 import { R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { ExpressiveCard, SurfaceTier } from "../components/expressive_card.slint";
 import { StackedListItem, StackPosition } from "../components/stacked_list.slint";
 import { CompactTag, StatusTone } from "../components/status_badge.slint";
@@ -14,40 +15,91 @@ export component ServersScreen {
     in property <bool> is_desktop: true;
 
     VerticalLayout {
+        alignment: start;
         spacing: R3xMetrics.space_lg;
 
-        HorizontalLayout {
+        if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             alignment: space_between;
             spacing: R3xMetrics.space_md;
 
             VerticalLayout {
                 spacing: 2px;
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Серверы и профили" : "Servers & Profiles";
+                    text: R3xI18n.t("servers.title");
                     style: R3xTypography.headline_md;
                     color: R3xPalette.on_surface;
                 }
                 MaterialText {
-                    text: (R3xAppState.is_ru ? "Всего профилей: " : "Stored profiles: ") + R3xAppState.profile_count;
+                    text: (R3xI18n.t("servers.count_prefix")) + R3xAppState.profile_count;
                     style: R3xTypography.body_md;
                     color: R3xPalette.on_surface_variant;
                 }
             }
 
             HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 OutlineButton {
-                    text: R3xAppState.is_ru ? "Тест всех" : "Test latencies";
+                    height: 40px;
+                    text: R3xI18n.t("servers.test_all");
                     icon: R3xIcons.signal_cellular_alt;
                     clicked => { R3xAppState.test_all_latencies(); }
                 }
                 OutlineButton {
-                    text: R3xAppState.is_ru ? "Импорт" : "Import URI";
+                    height: 40px;
+                    text: R3xI18n.t("servers.import");
                     icon: R3xIcons.add;
                     clicked => { R3xAppState.open_modal("import_uri"); }
                 }
                 FilledButton {
-                    text: R3xAppState.is_ru ? "Вручную" : "Manual";
+                    height: 40px;
+                    text: R3xI18n.t("subs.manual_short");
+                    icon: R3xIcons.edit;
+                    clicked => { R3xAppState.open_modal("manual_profile"); }
+                }
+            }
+        }
+
+        if !root.is_desktop : VerticalLayout {
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            VerticalLayout {
+                spacing: 2px;
+                MaterialText {
+                    text: R3xI18n.t("servers.title");
+                    style: R3xTypography.headline_md;
+                    color: R3xPalette.on_surface;
+                }
+                MaterialText {
+                    text: (R3xI18n.t("servers.count_prefix")) + R3xAppState.profile_count;
+                    style: R3xTypography.body_sm;
+                    color: R3xPalette.on_surface_variant;
+                }
+            }
+
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_xs;
+                OutlineButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xI18n.t("home.test_short");
+                    icon: R3xIcons.signal_cellular_alt;
+                    clicked => { R3xAppState.test_all_latencies(); }
+                }
+                OutlineButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xI18n.t("servers.import");
+                    icon: R3xIcons.add;
+                    clicked => { R3xAppState.open_modal("import_uri"); }
+                }
+                FilledButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xI18n.t("servers.add_short");
                     icon: R3xIcons.edit;
                     clicked => { R3xAppState.open_modal("manual_profile"); }
                 }
@@ -55,12 +107,13 @@ export component ServersScreen {
         }
 
         // Search & Filter Bar
-        HorizontalLayout {
+        if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             spacing: R3xMetrics.space_md;
 
             R3xTextField {
                 horizontal_stretch: 1;
-                placeholder: R3xAppState.is_ru ? "Поиск по имени, протоколу или хосту..." : "Search by name, protocol, or server...";
+                placeholder: R3xI18n.t("servers.search_ph");
                 text <=> R3xAppState.server_search_query;
                 edited(q) => { R3xAppState.set_server_filter(q, R3xAppState.server_filter_favorites); }
             }
@@ -70,7 +123,7 @@ export component ServersScreen {
                 HorizontalLayout {
                     spacing: R3xMetrics.space_xs;
                     R3xFilterChip {
-                        label: R3xAppState.is_ru ? "Все" : "All";
+                        label: R3xI18n.t("servers.filter_all");
                         selected: !R3xAppState.server_filter_favorites;
                         clicked => {
                             R3xAppState.server_filter_favorites = false;
@@ -78,7 +131,7 @@ export component ServersScreen {
                         }
                     }
                     R3xFilterChip {
-                        label: R3xAppState.is_ru ? "Избранное" : "Favorites";
+                        label: R3xI18n.t("servers.filter_fav");
                         selected: R3xAppState.server_filter_favorites;
                         clicked => {
                             R3xAppState.server_filter_favorites = true;
@@ -89,21 +142,104 @@ export component ServersScreen {
             }
         }
 
+        if !root.is_desktop : VerticalLayout {
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            R3xTextField {
+                placeholder: R3xI18n.t("servers.search_short_ph");
+                text <=> R3xAppState.server_search_query;
+                edited(q) => { R3xAppState.set_server_filter(q, R3xAppState.server_filter_favorites); }
+            }
+
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_xs;
+                R3xFilterChip {
+                    label: R3xI18n.t("servers.filter_all");
+                    selected: !R3xAppState.server_filter_favorites;
+                    clicked => {
+                        R3xAppState.server_filter_favorites = false;
+                        R3xAppState.set_server_filter(R3xAppState.server_search_query, false);
+                    }
+                }
+                R3xFilterChip {
+                    label: R3xI18n.t("servers.filter_fav");
+                    selected: R3xAppState.server_filter_favorites;
+                    clicked => {
+                        R3xAppState.server_filter_favorites = true;
+                        R3xAppState.set_server_filter(R3xAppState.server_search_query, true);
+                    }
+                }
+            }
+        }
+
+        // Mobile Selected Server Quick Action Bar
+        if !root.is_desktop && R3xAppState.has_selected_server : ExpressiveCard {
+            tier: SurfaceTier.high;
+            corner_radius: R3xMetrics.radius_xl;
+            content_padding: R3xMetrics.space_md;
+
+            VerticalLayout {
+                alignment: start;
+                spacing: R3xMetrics.space_sm;
+
+                MaterialText {
+                    text: R3xAppState.server_name;
+                    style: R3xTypography.title_md;
+                    color: R3xPalette.on_surface;
+                    wrap: word_wrap;
+                }
+                MaterialText {
+                    text: R3xAppState.selected_server_protocol + " · " + R3xAppState.selected_server_transport + " · " + R3xAppState.server_latency;
+                    style: R3xTypography.body_sm;
+                    color: R3xPalette.on_surface_variant;
+                }
+                HorizontalLayout {
+                    vertical_stretch: 0;
+                    spacing: R3xMetrics.space_sm;
+                    FilledButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("servers.connect");
+                        icon: R3xIcons.power_settings_new;
+                        clicked => {
+                            R3xAppState.hero_action_clicked();
+                            R3xAppState.nav_selected(0);
+                        }
+                    }
+                    OutlineButton {
+                        height: 40px;
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("servers.export_uri");
+                        icon: R3xIcons.content_copy;
+                        clicked => { R3xAppState.export_profile_uri(R3xAppState.selected_profile_id); }
+                    }
+                }
+                if R3xAppState.exported_uri_preview != "" : MaterialText {
+                    text: R3xAppState.exported_uri_preview;
+                    style: R3xTypography.mono_sm;
+                    color: R3xPalette.on_surface_variant;
+                    wrap: word_wrap;
+                }
+            }
+        }
+
         if R3xAppState.profiles.length == 0 : EmptyStateView {
             icon: R3xIcons.public;
-            title: R3xAppState.is_ru ? "Серверы не найдены" : "No servers available";
-            description: R3xAppState.is_ru
-                ? "Добавьте подписку или импортируйте конфиг по ссылке / файлу."
-                : "Add a subscription feed, import a URI, or create a manual profile to populate your server list.";
-            action_label: R3xAppState.is_ru ? "Импорт URI" : "Import URI / Config";
+            title: R3xI18n.t("servers.empty_title");
+            description: R3xI18n.t("servers.empty_desc");
+            action_label: R3xI18n.t("servers.empty_action");
             action_clicked => { R3xAppState.open_modal("import_uri"); }
         }
 
         if R3xAppState.profiles.length > 0 : HorizontalLayout {
+            vertical_stretch: 0;
             spacing: R3xMetrics.space_lg;
 
             // Server List Column
             VerticalLayout {
+                alignment: start;
                 horizontal_stretch: 7;
                 spacing: R3xMetrics.space_xs;
 
@@ -113,58 +249,73 @@ export component ServersScreen {
                         : idx == R3xAppState.profiles.length - 1 ? StackPosition.last
                         : StackPosition.middle;
                     selected: prof.is_selected;
-                    clicked => { R3xAppState.select_profile(prof.id); }
+                    clickable: false;
 
                     HorizontalLayout {
                         horizontal_stretch: 1;
                         alignment: space_between;
-                        spacing: R3xMetrics.space_md;
+                        spacing: R3xMetrics.space_sm;
 
-                        HorizontalLayout {
-                            spacing: R3xMetrics.space_md;
+                        // Separate TouchArea for selecting server so Favorite/Delete icons work cleanly on first click
+                        TouchArea {
                             horizontal_stretch: 1;
+                            min_width: 0px;
+                            mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: prof.name;
+                            clicked => { R3xAppState.select_profile(prof.id); }
 
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 30px;
-                                    height: 20px;
-                                    border_radius: 5px;
-                                    clip: true;
-                                    Image {
-                                        width: 100%;
-                                        height: 100%;
-                                        source: R3xFlags.by_code(prof.country_code);
+                            HorizontalLayout {
+                                width: 100%;
+                                spacing: R3xMetrics.space_md;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 30px;
+                                        height: 20px;
+                                        border_radius: 5px;
+                                        clip: true;
+                                        Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: R3xFlags.by_code(prof.country_code);
+                                        }
                                     }
                                 }
-                            }
 
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
-                                horizontal_stretch: 1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal_stretch: 1;
 
-                                MaterialText {
-                                    text: prof.name;
-                                    style: R3xTypography.title_md;
-                                    color: R3xPalette.on_surface;
-                                }
-                                MaterialText {
-                                    text: prof.server_display;
-                                    style: R3xTypography.mono_sm;
-                                    color: R3xPalette.on_surface_variant;
+                                    MaterialText {
+                                        min_width: 0px;
+                                        text: prof.name;
+                                        style: R3xTypography.title_md;
+                                        color: prof.is_selected ? R3xPalette.on_primary_container : R3xPalette.on_surface;
+                                        wrap: word_wrap;
+                                    }
+                                    MaterialText {
+                                        min_width: 0px;
+                                        text: prof.server_display;
+                                        style: R3xTypography.mono_sm;
+                                        color: prof.is_selected ? R3xPalette.on_primary_container.with_alpha(0.82) : R3xPalette.on_surface_variant;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: R3xMetrics.space_sm;
+                            vertical_stretch: 0;
+                            spacing: R3xMetrics.space_xs;
 
-                            VerticalLayout {
+                            if root.is_desktop : VerticalLayout {
                                 alignment: center;
                                 CompactTag {
                                     text: prof.protocol;
-                                    tone: StatusTone.primary;
+                                    tone: prof.is_selected ? StatusTone.neutral : StatusTone.primary;
                                 }
                             }
 
@@ -178,64 +329,116 @@ export component ServersScreen {
                                 vertical_alignment: center;
                             }
 
-                            IconButton {
-                                icon: R3xIcons.star;
-                                tooltip: prof.is_favorite ? "Unfavorite" : "Favorite";
-                                has_error: false;
-                                checked: prof.is_favorite;
-                                clicked => { R3xAppState.toggle_favorite_profile(prof.id); }
+                            // High-contrast gold filled star vs outline star
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border_radius: 18px;
+                                    background: prof.is_favorite ? #FFB74D.with_alpha(0.20) : transparent;
+                                    clip: true;
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        accessible-role: button;
+                                        accessible-label: prof.is_favorite
+                                            ? (R3xI18n.t("servers.unfavorite"))
+                                            : (R3xI18n.t("servers.favorite"));
+                                        clicked => { R3xAppState.toggle_favorite_profile(prof.id); }
+
+                                        Image {
+                                            width: 20px;
+                                            height: 20px;
+                                            x: 8px;
+                                            y: 8px;
+                                            source: prof.is_favorite ? R3xIcons.star : R3xIcons.star_outline;
+                                            colorize: prof.is_favorite ? #FFB74D : R3xPalette.on_surface_variant;
+                                        }
+                                    }
+                                }
                             }
 
-                            IconButton {
-                                icon: R3xIcons.delete;
-                                tooltip: "Delete profile";
-                                clicked => { R3xAppState.delete_profile(prof.id); }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border_radius: 18px;
+                                    clip: true;
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        accessible-role: button;
+                                        accessible-label: R3xI18n.t("servers.delete_a11y");
+                                        clicked => { R3xAppState.delete_profile(prof.id); }
+
+                                        Image {
+                                            width: 18px;
+                                            height: 18px;
+                                            x: 9px;
+                                            y: 9px;
+                                            source: R3xIcons.delete;
+                                            colorize: R3xPalette.on_surface_variant;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Selected Server Details Panel (Desktop)
-            if root.is_desktop && R3xAppState.has_selected_server : ExpressiveCard {
+            // Selected Server Details Panel (Desktop — compact & aligned at top)
+            if root.is_desktop && R3xAppState.has_selected_server : VerticalLayout {
                 horizontal_stretch: 4;
-                tier: SurfaceTier.high;
-                corner_radius: R3xMetrics.radius_hero;
-                content_padding: R3xMetrics.space_xl;
+                alignment: start;
 
-                VerticalLayout {
-                    spacing: R3xMetrics.space_md;
+                ExpressiveCard {
+                    tier: SurfaceTier.high;
+                    corner_radius: R3xMetrics.radius_hero;
+                    content_padding: R3xMetrics.space_xl;
 
-                    MaterialText {
-                        text: R3xAppState.server_name;
-                        style: R3xTypography.title_large;
-                        color: R3xPalette.on_surface;
-                        wrap: word_wrap;
-                    }
-                    R3xKeyValueRow { label: "Protocol"; value: R3xAppState.selected_server_protocol; }
-                    R3xKeyValueRow { label: "Transport"; value: R3xAppState.selected_server_transport; }
-                    R3xKeyValueRow { label: "Security"; value: R3xAppState.selected_server_security; }
-                    R3xKeyValueRow { label: "Latency"; value: R3xAppState.server_latency; }
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: R3xMetrics.space_md;
 
-                    HorizontalLayout {
-                        spacing: R3xMetrics.space_sm;
-                        FilledButton {
-                            text: R3xAppState.is_ru ? "Подключить" : "Connect now";
-                            icon: R3xIcons.power_settings_new;
-                            clicked => { R3xAppState.hero_action_clicked(); }
+                        MaterialText {
+                            text: R3xAppState.server_name;
+                            style: R3xTypography.title_large;
+                            color: R3xPalette.on_surface;
+                            wrap: word_wrap;
                         }
-                        OutlineButton {
-                            text: R3xAppState.is_ru ? "Экспорт URI" : "Export URI";
-                            icon: R3xIcons.content_copy;
-                            clicked => { R3xAppState.export_profile_uri(R3xAppState.selected_profile_id); }
-                        }
-                    }
+                        R3xKeyValueRow { label: R3xI18n.t("servers.proto"); value: R3xAppState.selected_server_protocol; }
+                        R3xKeyValueRow { label: R3xI18n.t("servers.transport"); value: R3xAppState.selected_server_transport; }
+                        R3xKeyValueRow { label: R3xI18n.t("servers.security"); value: R3xAppState.selected_server_security; }
+                        R3xKeyValueRow { label: R3xI18n.t("servers.latency"); value: R3xAppState.server_latency; }
 
-                    if R3xAppState.exported_uri_preview != "" : MaterialText {
-                        text: R3xAppState.exported_uri_preview;
-                        style: R3xTypography.mono_sm;
-                        color: R3xPalette.on_surface_variant;
-                        wrap: word_wrap;
+                        HorizontalLayout {
+                            vertical_stretch: 0;
+                            spacing: R3xMetrics.space_sm;
+                            FilledButton {
+                                height: 40px;
+                                text: R3xI18n.t("servers.connect_now");
+                                icon: R3xIcons.power_settings_new;
+                                clicked => { R3xAppState.hero_action_clicked(); }
+                            }
+                            OutlineButton {
+                                height: 40px;
+                                text: R3xI18n.t("servers.export_uri");
+                                icon: R3xIcons.content_copy;
+                                clicked => { R3xAppState.export_profile_uri(R3xAppState.selected_profile_id); }
+                            }
+                        }
+
+                        if R3xAppState.exported_uri_preview != "" : MaterialText {
+                            text: R3xAppState.exported_uri_preview;
+                            style: R3xTypography.mono_sm;
+                            color: R3xPalette.on_surface_variant;
+                            wrap: word_wrap;
+                        }
                     }
                 }
             }

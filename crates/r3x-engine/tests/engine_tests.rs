@@ -393,3 +393,205 @@ fn log_hub_redacts_secrets_and_caps_buffer() {
     assert!(!entries[0].message.contains("mySecret999"));
     assert!(entries[0].message.contains("[REDACTED]"));
 }
+
+struct ProxyOnlyXhttpAdapter;
+
+impl CoreAdapter for ProxyOnlyXhttpAdapter {
+    fn id(&self) -> CoreId {
+        CoreId::Xray
+    }
+
+    fn version(&self) -> &str {
+        "26.2.6"
+    }
+
+    fn manifest(&self) -> CoreManifest {
+        CoreManifest {
+            id: CoreId::Xray,
+            name: "Xray-core".to_owned(),
+            version: self.version().to_owned(),
+            release_source: "https://example.invalid".to_owned(),
+            license: "MPL-2.0".to_owned(),
+            supported_platforms: vec![Platform::Windows, Platform::Linux, Platform::Android],
+            supported_archs: vec![CpuArch::X86_64, CpuArch::Aarch64],
+            checksums_sha256: BTreeMap::new(),
+            signature_verification: "sha256".to_owned(),
+            capabilities: self.capabilities(),
+            limitations: vec![],
+            integration_type: CoreIntegrationType::ExternalBinary,
+            changelog_summary: None,
+        }
+    }
+
+    fn capabilities(&self) -> CoreCapabilities {
+        CoreCapabilities {
+            protocols: vec![ProtocolType::Vless],
+            transports: vec!["XHTTP".to_owned()],
+            supports_tls: true,
+            supports_reality: true,
+            supports_vision: true,
+            supports_udp: true,
+            supports_ipv6: true,
+            supports_tun: false,
+            supports_system_proxy: true,
+            supports_routing: true,
+            supports_stats: true,
+            supports_dns: true,
+        }
+    }
+
+    fn supports_profile(&self, profile: &Profile) -> SupportStatus {
+        if profile.protocol.protocol_type == ProtocolType::Vless
+            && matches!(profile.transport, TransportConfig::Xhttp { .. })
+        {
+            SupportStatus::Verified
+        } else {
+            SupportStatus::Unsupported
+        }
+    }
+
+    fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
+        if profile.endpoint.host.is_empty() {
+            return Err(R3xError::Validation("empty host".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn generate_config<'a>(
+        &'a self,
+        ctx: &'a CoreConfigContext,
+    ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
+        Box::pin(async move {
+            Ok(GeneratedCoreConfig {
+                core_id: CoreId::Xray,
+                config_path: ctx.work_dir.join("config.json"),
+                config_contents: "{}".to_owned(),
+                local_http_port: Some(ctx.http_port),
+                local_socks_port: Some(ctx.socks_port),
+                tun_interface_name: None,
+                api_endpoint: None,
+            })
+        })
+    }
+
+    fn start<'a>(
+        &'a self,
+        config: &'a GeneratedCoreConfig,
+        _log_tx: mpsc::Sender<LogEntry>,
+    ) -> BoxFuture<'a, Result<RunningCoreHandle, R3xError>> {
+        Box::pin(async move {
+            Ok(RunningCoreHandle {
+                core_id: CoreId::Xray,
+                pid: Some(4243),
+                work_dir: config
+                    .config_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .to_path_buf(),
+                api_endpoint: config.api_endpoint.clone(),
+                started_at: Utc::now(),
+            })
+        })
+    }
+
+    fn health_check<'a>(
+        &'a self,
+        _handle: &'a RunningCoreHandle,
+    ) -> BoxFuture<'a, Result<CoreHealth, R3xError>> {
+        Box::pin(async move {
+            Ok(CoreHealth {
+                process_alive: true,
+                control_api_reachable: true,
+                tunnel_ready: true,
+                details: "ready".to_owned(),
+            })
+        })
+    }
+
+    fn collect_stats<'a>(
+        &'a self,
+        _handle: &'a RunningCoreHandle,
+    ) -> BoxFuture<'a, Result<CoreStats, R3xError>> {
+        Box::pin(async move { Ok(CoreStats::default()) })
+    }
+
+    fn stop<'a>(&'a self, _handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn cleanup<'a>(&'a self, _work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+#[test]
+fn selector_reports_missing_core_and_proxy_mode_hint_for_xhttp() {
+    let mut profile = test_profile();
+    profile.transport = TransportConfig::Xhttp {
+        path: "/xhttp".to_owned(),
+        host: None,
+        mode: None,
+    };
+
+    let adapters: Vec<Arc<dyn CoreAdapter>> = vec![Arc::new(ProxyOnlyXhttpAdapter)];
+    let empty_installed = HashSet::new();
+
+    let missing_err = CoreSelector::select(
+        &adapters,
+        &empty_installed,
+        &profile,
+        CoreSelectionContext {
+            subscription_preference: CorePreference::Auto,
+            global_preference: CorePreference::Auto,
+            platform: Platform::Windows,
+            arch: CpuArch::X86_64,
+            mode: ConnectionMode::SystemProxy,
+        },
+    )
+    .expect_err("expected missing core");
+    match missing_err {
+        R3xError::CoreNotInstalled(core) => assert_eq!(core, "Xray-core"),
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+
+    for installed in [&empty_installed, &HashSet::from([CoreId::Xray])] {
+        let tun_err = CoreSelector::select(
+            &adapters,
+            installed,
+            &profile,
+            CoreSelectionContext {
+                subscription_preference: CorePreference::Auto,
+                global_preference: CorePreference::Auto,
+                platform: Platform::Windows,
+                arch: CpuArch::X86_64,
+                mode: ConnectionMode::Tun,
+            },
+        )
+        .expect_err("expected proxy hint in TUN mode");
+        match tun_err {
+            R3xError::CoreIncompatible { core, reason } => {
+                assert_eq!(core, "Xray-core");
+                assert!(
+                    reason.to_ascii_lowercase().contains("proxy"),
+                    "expected proxy switch guidance, got: {reason}"
+                );
+            }
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
+
+    let ok_sel = CoreSelector::select(
+        &adapters,
+        &HashSet::from([CoreId::Xray]),
+        &profile,
+        CoreSelectionContext {
+            subscription_preference: CorePreference::Auto,
+            global_preference: CorePreference::Auto,
+            platform: Platform::Windows,
+            arch: CpuArch::X86_64,
+            mode: ConnectionMode::SystemProxy,
+        },
+    )
+    .expect("expected Xray selection in SystemProxy");
+    assert_eq!(ok_sel.core_id, CoreId::Xray);
+}

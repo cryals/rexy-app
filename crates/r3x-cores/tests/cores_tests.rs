@@ -1,15 +1,18 @@
 use chrono::Utc;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use r3x_cores::{
     AmneziaWgAdapter, BrookAdapter, CoreManager, ExternalCliVpnAdapter, Hysteria2Adapter,
     JuicityAdapter, MieruAdapter, MihomoAdapter, NaiveProxyAdapter, OpenVpnAdapter,
     ShadowsocksRustAdapter, SingBoxAdapter, SupervisedProcess, TorAdapter, V2FlyAdapter,
     WireGuardAdapter, XrayAdapter, create_all_adapters, default_core_manifests, probe_tcp_ready,
+    select_release_asset_name,
 };
 use r3x_domain::{
-    AmneziaWgObfuscation, AuthConfig, ConnectionMode, CoreId, CorePreference, DnsConfig, Endpoint,
-    LogEntry, Profile, ProfileOptions, ProfileSource, ProtocolConfig, ProtocolType,
-    RealitySettings, RedactedSecret, RoutingRule, RuleAction, RuleMatcher, SecurityConfig,
-    TransportConfig,
+    AmneziaWgObfuscation, AuthConfig, ConnectionMode, CoreId, CorePreference, CpuArch, DnsConfig,
+    Endpoint, LogEntry, Platform, Profile, ProfileOptions, ProfileSource, ProtocolConfig,
+    ProtocolType, RealitySettings, RedactedSecret, RoutingRule, RuleAction, RuleMatcher,
+    SecurityConfig, TransportConfig,
 };
 use r3x_engine::{CoreAdapter, CoreConfigContext};
 use r3x_security::compute_sha256_bytes;
@@ -21,6 +24,8 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 fn sample_ctx(profile: Profile, mode: ConnectionMode, dir: &std::path::Path) -> CoreConfigContext {
     CoreConfigContext {
@@ -479,4 +484,347 @@ async fn extended_core_adapters_generate_valid_configs_for_all_protocols() {
         .await
         .is_ok()
     );
+}
+
+#[test]
+fn release_asset_selector_picks_expected_platform_assets() {
+    let xray_assets = vec![
+        "Xray-windows-64.zip".to_owned(),
+        "Xray-windows-64.zip.dgst".to_owned(),
+        "Xray-linux-64.zip".to_owned(),
+        "Xray-android-arm64-v8a.zip".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Xray,
+            Platform::Windows,
+            CpuArch::X86_64,
+            &xray_assets
+        )
+        .as_deref(),
+        Some("Xray-windows-64.zip")
+    );
+    assert_eq!(
+        select_release_asset_name(CoreId::Xray, Platform::Linux, CpuArch::X86_64, &xray_assets)
+            .as_deref(),
+        Some("Xray-linux-64.zip")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Xray,
+            Platform::Android,
+            CpuArch::Aarch64,
+            &xray_assets
+        )
+        .as_deref(),
+        Some("Xray-android-arm64-v8a.zip")
+    );
+
+    let sing_assets = vec![
+        "sing-box-1.12.12-windows-amd64.zip".to_owned(),
+        "sing-box-1.12.12-linux-amd64.tar.gz".to_owned(),
+        "sing-box-1.12.12-android-arm64.tar.gz".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::SingBox,
+            Platform::Windows,
+            CpuArch::X86_64,
+            &sing_assets
+        )
+        .as_deref(),
+        Some("sing-box-1.12.12-windows-amd64.zip")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::SingBox,
+            Platform::Linux,
+            CpuArch::X86_64,
+            &sing_assets
+        )
+        .as_deref(),
+        Some("sing-box-1.12.12-linux-amd64.tar.gz")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::SingBox,
+            Platform::Android,
+            CpuArch::Aarch64,
+            &sing_assets
+        )
+        .as_deref(),
+        Some("sing-box-1.12.12-android-arm64.tar.gz")
+    );
+
+    let mihomo_assets = vec![
+        "mihomo-windows-amd64-compatible-v1.19.12.zip".to_owned(),
+        "mihomo-windows-amd64-legacy-v1.19.12.zip".to_owned(),
+        "mihomo-windows-amd64-v1.19.12.zip".to_owned(),
+        "mihomo-windows-amd64-v1.19.12.zip.sha256".to_owned(),
+        "mihomo-linux-amd64-v1.19.12.gz".to_owned(),
+        "mihomo-android-arm64-v1.19.12.gz".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Mihomo,
+            Platform::Windows,
+            CpuArch::X86_64,
+            &mihomo_assets
+        )
+        .as_deref(),
+        Some("mihomo-windows-amd64-v1.19.12.zip")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Mihomo,
+            Platform::Linux,
+            CpuArch::X86_64,
+            &mihomo_assets
+        )
+        .as_deref(),
+        Some("mihomo-linux-amd64-v1.19.12.gz")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Mihomo,
+            Platform::Android,
+            CpuArch::Aarch64,
+            &mihomo_assets
+        )
+        .as_deref(),
+        Some("mihomo-android-arm64-v1.19.12.gz")
+    );
+
+    let hy2_assets = vec![
+        "hysteria-windows-amd64.exe".to_owned(),
+        "hysteria-linux-amd64".to_owned(),
+        "hysteria-android-arm64".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Hysteria2,
+            Platform::Windows,
+            CpuArch::X86_64,
+            &hy2_assets
+        )
+        .as_deref(),
+        Some("hysteria-windows-amd64.exe")
+    );
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::Hysteria2,
+            Platform::Android,
+            CpuArch::Aarch64,
+            &hy2_assets
+        )
+        .as_deref(),
+        Some("hysteria-android-arm64")
+    );
+}
+
+#[test]
+fn core_manager_installs_from_local_raw_zip_and_gzip() {
+    let dir = tempdir().expect("tempdir");
+    let mgr = CoreManager::new(dir.path().join("cores"), None);
+    let staging = dir.path().join("staging");
+    std::fs::create_dir_all(&staging).expect("staging");
+
+    // 1. Raw binary
+    let raw_src = staging.join("custom-hysteria");
+    std::fs::write(&raw_src, b"dummy-hysteria2-binary-payload").expect("write raw");
+    let raw_rec = mgr
+        .install_from_local_file(CoreId::Hysteria2, "2.6.2", &raw_src)
+        .expect("install raw");
+    assert!(raw_rec.binary_path.is_file());
+    assert!(mgr.discover_installed().contains_key(&CoreId::Hysteria2));
+
+    // 2. ZIP archive
+    let zip_path = staging.join("Xray-bundle.zip");
+    {
+        let file = File::create(&zip_path).expect("zip create");
+        let mut writer = ZipWriter::new(file);
+        #[cfg(target_os = "windows")]
+        let entry = "xray.exe";
+        #[cfg(not(target_os = "windows"))]
+        let entry = "xray";
+        writer
+            .start_file(entry, SimpleFileOptions::default())
+            .expect("start file");
+        writer
+            .write_all(b"dummy-xray-binary-payload")
+            .expect("write zip");
+        writer.finish().expect("finish zip");
+    }
+    let zip_rec = mgr
+        .install_from_local_file(CoreId::Xray, "26.2.6", &zip_path)
+        .expect("install zip");
+    assert!(zip_rec.binary_path.is_file());
+    assert!(mgr.discover_installed().contains_key(&CoreId::Xray));
+
+    // 3. Single-file .gz archive
+    let gz_path = staging.join("mihomo.gz");
+    {
+        let file = File::create(&gz_path).expect("gz create");
+        let mut enc = GzEncoder::new(file, Compression::default());
+        enc.write_all(b"dummy-mihomo-binary-payload")
+            .expect("write gz");
+        enc.finish().expect("finish gz");
+    }
+    let gz_rec = mgr
+        .install_from_local_file(CoreId::Mihomo, "1.19.12", &gz_path)
+        .expect("install gz");
+    assert!(gz_rec.binary_path.is_file());
+    assert!(mgr.discover_installed().contains_key(&CoreId::Mihomo));
+
+    // Uninstall removes active installation
+    mgr.uninstall(CoreId::Xray).expect("uninstall xray");
+    assert!(!mgr.discover_installed().contains_key(&CoreId::Xray));
+}
+
+#[test]
+fn core_manager_discovers_and_verifies_bundled_cores_with_user_override() {
+    let dir = tempdir().expect("tempdir");
+    let bundled_dir = dir.path().join("bundled");
+    std::fs::create_dir_all(&bundled_dir).expect("create bundled dir");
+
+    let bundled_xray = bundled_dir.join(CoreManager::binary_filename(CoreId::Xray));
+    let bundled_singbox = bundled_dir.join(CoreManager::binary_filename(CoreId::SingBox));
+    std::fs::write(&bundled_xray, b"bundled-xray-binary").expect("write bundled xray");
+    std::fs::write(&bundled_singbox, b"bundled-singbox-binary").expect("write bundled singbox");
+
+    let mgr = CoreManager::new(dir.path().join("cores"), None)
+        .with_bundled_dir(Some(bundled_dir.clone()));
+
+    let installed = mgr.discover_installed();
+    let xray = installed
+        .get(&CoreId::Xray)
+        .expect("bundled xray discovered");
+    assert!(xray.is_bundled);
+    assert_eq!(xray.binary_path, bundled_xray);
+
+    let singbox = installed
+        .get(&CoreId::SingBox)
+        .expect("bundled singbox discovered");
+    assert!(singbox.is_bundled);
+    assert_eq!(singbox.binary_path, bundled_singbox);
+
+    assert_eq!(
+        mgr.verify_installed_binary(CoreId::Xray)
+            .expect("verify bundled xray"),
+        bundled_xray
+    );
+
+    // User-installed update overrides bundled binary
+    let override_src = dir.path().join("xray-override.bin");
+    std::fs::write(&override_src, b"user-override-xray-v99").expect("write override");
+    let override_rec = mgr
+        .install_from_local_file(CoreId::Xray, "99.0.0", &override_src)
+        .expect("install override");
+    assert!(!override_rec.is_bundled);
+    assert_eq!(override_rec.version, "99.0.0");
+
+    let after_override = mgr.discover_installed();
+    let active_xray = after_override.get(&CoreId::Xray).expect("override xray");
+    assert!(!active_xray.is_bundled);
+    assert_eq!(active_xray.version, "99.0.0");
+    assert_ne!(active_xray.binary_path, bundled_xray);
+
+    // Uninstalling user override reverts cleanly back to bundled binary
+    mgr.uninstall(CoreId::Xray).expect("uninstall override");
+    let reverted = mgr.discover_installed();
+    let fallback_xray = reverted.get(&CoreId::Xray).expect("fallback to bundled");
+    assert!(fallback_xray.is_bundled);
+    assert_eq!(fallback_xray.binary_path, bundled_xray);
+}
+
+#[test]
+fn strip_ansi_codes_strips_escape_sequences() {
+    assert_eq!(
+        r3x_cores::strip_ansi_codes("\x1b[32mINFO\x1b[0m [0000] started cleanly\r"),
+        "INFO [0000] started cleanly"
+    );
+    assert_eq!(r3x_cores::strip_ansi_codes("plain text"), "plain text");
+}
+
+#[tokio::test]
+async fn singbox_1_14_schema_uses_typed_dns_and_route_actions() {
+    use r3x_domain::{DnsMode, DnsResolver};
+
+    let dir = tempdir().expect("tempdir");
+    let sb = SingBoxAdapter::new(None);
+    let mut hy2 = sample_profile(
+        ProtocolType::Hysteria2,
+        TransportConfig::Quic {
+            security: Some("tls".to_owned()),
+            header_type: None,
+        },
+        SecurityConfig::None,
+    );
+    hy2.protocol = ProtocolConfig::simple(ProtocolType::Hysteria2);
+
+    for (mode, addr, expected_type, expected_resolver) in [
+        (DnsMode::System, "", "local", "primary-dns"),
+        (DnsMode::Custom, "1.1.1.1", "udp", "dns-local"),
+        (
+            DnsMode::DoH,
+            "https://dns.google/dns-query",
+            "https",
+            "dns-local",
+        ),
+        (DnsMode::DoT, "tls://9.9.9.9", "tls", "dns-local"),
+        (
+            DnsMode::DoQ,
+            "quic://dns.adguard-dns.com",
+            "quic",
+            "dns-local",
+        ),
+    ] {
+        let mut ctx = sample_ctx(hy2.clone(), ConnectionMode::Tun, dir.path());
+        ctx.dns.primary = DnsResolver {
+            tag: "primary".to_owned(),
+            mode,
+            address: addr.to_owned(),
+            bootstrap_ip: None,
+        };
+        let gen_cfg = sb.generate_config(&ctx).await.expect("generate sing-box");
+        let parsed: Value = serde_json::from_str(&gen_cfg.config_contents).expect("valid json");
+
+        assert_eq!(parsed["dns"]["servers"][0]["type"], expected_type);
+        assert!(parsed["dns"].get("strategy").is_none());
+        assert_eq!(
+            parsed["route"]["default_domain_resolver"],
+            expected_resolver
+        );
+        let rules = parsed["route"]["rules"].as_array().expect("route rules");
+        assert!(rules.iter().any(|r| r["action"] == "sniff"));
+        assert!(rules.iter().any(|r| r["action"] == "hijack-dns"));
+        let outbounds = parsed["outbounds"].as_array().expect("outbounds");
+        assert!(!outbounds.iter().any(|o| o["type"] == "block"));
+        let inbounds = parsed["inbounds"].as_array().expect("inbounds");
+        assert!(inbounds.iter().all(|i| i.get("file_descriptor").is_none()));
+        assert!(inbounds.iter().all(|i| i.get("sniff").is_none()));
+        assert_eq!(parsed["route"]["auto_detect_interface"], true);
+    }
+
+    let mut fd_ctx = sample_ctx(hy2, ConnectionMode::Tun, dir.path());
+    fd_ctx.tun_fd = Some(42);
+    fd_ctx.dns.primary = DnsResolver {
+        tag: "primary".to_owned(),
+        mode: DnsMode::System,
+        address: String::new(),
+        bootstrap_ip: None,
+    };
+    let bridged = sb.generate_config(&fd_ctx).await.expect("bridged config");
+    assert_eq!(bridged.local_socks_port, Some(fd_ctx.mixed_port));
+    let bridged_json: Value = serde_json::from_str(&bridged.config_contents).expect("json");
+    let bridged_inbounds = bridged_json["inbounds"].as_array().expect("inbounds");
+    assert_eq!(bridged_inbounds[0]["type"], "mixed");
+    assert!(bridged_inbounds.iter().all(|i| i["type"] != "tun"));
+    assert_eq!(bridged_json["route"]["auto_detect_interface"], false);
+    assert_eq!(bridged_json["dns"]["servers"][0]["type"], "udp");
+    assert_eq!(bridged_json["dns"]["servers"][0]["server"], "1.1.1.1");
+    let bridged_dns = bridged_json["dns"]["servers"]
+        .as_array()
+        .expect("dns servers");
+    assert!(bridged_dns.iter().all(|s| s["type"] != "local"));
 }

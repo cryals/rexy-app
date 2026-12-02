@@ -106,10 +106,12 @@ impl R3xEngine {
 
     pub fn register_adapter(&self, adapter: Arc<dyn CoreAdapter>, installed: bool) {
         let id = adapter.id();
-        self.adapters.write().push(adapter);
-        if installed {
-            self.installed_cores.write().insert(id);
+        {
+            let mut list = self.adapters.write();
+            list.retain(|a| a.id() != id);
+            list.push(adapter);
         }
+        self.set_core_installed(id, installed);
     }
 
     pub fn set_core_installed(&self, core_id: CoreId, installed: bool) {

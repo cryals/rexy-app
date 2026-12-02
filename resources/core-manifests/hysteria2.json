@@ -22,7 +22,7 @@
     "supports_stats": true,
     "supports_dns": false
   },
-  "limitations": ["Dedicated Hysteria 2 protocol client; Wave 3 adapter integrates standalone CLI/TUN."],
+  "limitations": ["Dedicated Hysteria 2 protocol client with CLI and TUN support."],
   "integration_type": "external_binary",
   "changelog_summary": "Official reference Hysteria 2 Brutal congestion control QUIC proxy client."
 }

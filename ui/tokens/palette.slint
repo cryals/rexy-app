@@ -64,7 +64,9 @@ export global R3xPalette {
             light: {
                 primary: use_accent ? accent : #4A4459,
                 surfaceTint: use_accent ? accent : #4A4459,
-                onPrimary: #FFFFFF,
+                onPrimary: use_accent
+                    ? (((accent.red * 299 + accent.green * 587 + accent.blue * 114) / 1000 < 155) ? #FFFFFF : #1C1B1F)
+                    : #FFFFFF,
                 primaryContainer: #E6E0F0,
                 onPrimaryContainer: #1A1626,
                 secondary: #5F5D65,
@@ -115,7 +117,9 @@ export global R3xPalette {
             dark: {
                 primary: use_accent ? accent : #CAC3DC,
                 surfaceTint: use_accent ? accent : #CAC3DC,
-                onPrimary: #332D41,
+                onPrimary: use_accent
+                    ? (((accent.red * 299 + accent.green * 587 + accent.blue * 114) / 1000 < 155) ? #FFFFFF : #1C1B1F)
+                    : #332D41,
                 primaryContainer: #4A4459,
                 onPrimaryContainer: #E7DFF8,
                 secondary: #C8C5CD,

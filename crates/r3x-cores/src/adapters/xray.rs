@@ -402,7 +402,7 @@ impl CoreAdapter for XrayAdapter {
                         "port": ctx.socks_port,
                         "listen": listen_ip,
                         "protocol": "socks",
-                        "settings": { "udp": true },
+                        "settings": { "udp": true, "ip": "127.0.0.1" },
                         "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
                     },
                     {

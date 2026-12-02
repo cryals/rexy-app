@@ -1740,7 +1740,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "r3x-domain"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "ipnet",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-ipc"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "interprocess",
  "r3x-domain",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-profiles"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1797,11 +1797,12 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "r3x-security"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "base64",
@@ -1822,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "r3x-storage"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "directories",
@@ -2772,6 +2773,15 @@ name = "webpki-root-certs"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

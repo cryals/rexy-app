@@ -1,10 +1,11 @@
 #[cfg(target_os = "android")]
 pub mod android_jni;
 pub mod controller;
+pub mod i18n;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod tray;
 
-use r3x_cores::{CoreManager, create_all_adapters};
+use r3x_cores::{CoreManager, SupervisedProcess, create_all_adapters};
 use r3x_diagnostics::{RoutingManager, TelemetryHub};
 use r3x_domain::{LogCategory, LogLevel};
 use r3x_engine::{EngineConfig, LogHub, R3xEngine};
@@ -29,6 +30,8 @@ pub struct AppBootstrap {
     pub telemetry: Arc<TelemetryHub>,
     pub sub_manager: Arc<SubscriptionManager>,
     pub secret_store: Arc<dyn SecretStore>,
+    pub android_tun_bridge: Arc<parking_lot::Mutex<Option<Arc<SupervisedProcess>>>>,
+    pub i18n: Arc<i18n::I18nManager>,
 }
 
 pub fn init_services(paths: &AppPaths) -> Result<AppBootstrap, r3x_domain::R3xError> {
@@ -56,6 +59,10 @@ pub fn init_services(paths: &AppPaths) -> Result<AppBootstrap, r3x_domain::R3xEr
 
     let db = Arc::new(db_outcome.db);
     let settings = db.load_settings()?;
+    let i18n = Arc::new(i18n::I18nManager::new(
+        &paths.data_dir.join("locales"),
+        &settings.language,
+    ));
     let engine_cfg = EngineConfig {
         work_root: paths.cache_dir.join("runtime"),
         mixed_port: settings.mixed_port,
@@ -67,10 +74,15 @@ pub fn init_services(paths: &AppPaths) -> Result<AppBootstrap, r3x_domain::R3xEr
         ..EngineConfig::default()
     };
     let engine = Arc::new(R3xEngine::new(engine_cfg, Arc::clone(&logs)));
-    let core_manager = Arc::new(CoreManager::new(
-        paths.cores_dir.clone(),
-        Some(Arc::clone(&db)),
-    ));
+    #[cfg(target_os = "android")]
+    let (native_lib_dir, bundled_dir) = (crate::android_jni::android_native_lib_dir(), None);
+    #[cfg(not(target_os = "android"))]
+    let (native_lib_dir, bundled_dir) = (None, CoreManager::discover_default_bundled_dir());
+    let core_manager = Arc::new(
+        CoreManager::new(paths.cores_dir.clone(), Some(Arc::clone(&db)))
+            .with_native_lib_dir(native_lib_dir)
+            .with_bundled_dir(bundled_dir),
+    );
     let installed_cores = core_manager.discover_installed();
     for adapter in create_all_adapters(&core_manager) {
         let installed = installed_cores.contains_key(&adapter.id());
@@ -104,12 +116,15 @@ pub fn init_services(paths: &AppPaths) -> Result<AppBootstrap, r3x_domain::R3xEr
         telemetry,
         sub_manager,
         secret_store,
+        android_tun_bridge: Arc::new(parking_lot::Mutex::new(None)),
+        i18n,
     })
 }
 
 pub fn build_window(bootstrap: &AppBootstrap) -> Result<MainWindow, slint::PlatformError> {
     let ui = MainWindow::new()?;
     let arc_boot = Arc::new(bootstrap.clone());
+    controller::wire_i18n_callback(&ui, &arc_boot);
     controller::sync_all_models(&ui, &arc_boot);
     controller::wire_all_callbacks(&ui, &arc_boot);
     Ok(ui)
@@ -117,6 +132,7 @@ pub fn build_window(bootstrap: &AppBootstrap) -> Result<MainWindow, slint::Platf
 
 pub fn main() {
     let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -163,21 +179,57 @@ pub fn main() {
 }
 
 #[cfg(target_os = "android")]
+fn android_log_err(msg: &str) {
+    use std::ffi::CString;
+    unsafe extern "C" {
+        fn __android_log_write(
+            prio: std::ffi::c_int,
+            tag: *const std::ffi::c_char,
+            text: *const std::ffi::c_char,
+        ) -> std::ffi::c_int;
+    }
+    const ANDROID_LOG_ERROR: std::ffi::c_int = 6;
+    if let Ok(c_msg) = CString::new(msg.replace('\0', " ")) {
+        // SAFETY: Both tag and c_msg are valid NUL-terminated C strings.
+        unsafe {
+            __android_log_write(ANDROID_LOG_ERROR, c"R3X".as_ptr(), c_msg.as_ptr());
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(android_app: slint::android::AndroidApp) {
+    std::panic::set_hook(Box::new(|info| {
+        android_log_err(&format!("R3X panic: {info}"));
+    }));
+    let app_internal = android_app.internal_data_path();
     if let Err(err) = slint::android::init(android_app) {
-        eprintln!("Failed initializing Slint Android backend: {err}");
+        android_log_err(&format!("Failed initializing Slint Android backend: {err}"));
         return;
     }
     let root = android_jni::android_data_dir()
+        .or(app_internal)
         .unwrap_or_else(|| std::env::temp_dir().join("dev.rexy.r3x"));
     let paths = AppPaths::from_root(&root);
-    if let Ok(bootstrap) = init_services(&paths)
-        && let Ok(ui) = build_window(&bootstrap)
-    {
-        MaterialWindowAdapter::get(&ui).set_disable_hover(true);
-        let arc_boot = Arc::new(bootstrap);
-        let _telemetry_timer = controller::start_telemetry_timer(&ui, &arc_boot);
-        let _ = ui.run();
+    let bootstrap = match init_services(&paths) {
+        Ok(b) => Arc::new(b),
+        Err(err) => {
+            android_log_err(&format!("Failed initializing R3X services: {err}"));
+            return;
+        }
+    };
+    match build_window(&bootstrap) {
+        Ok(ui) => {
+            ui.set_disable_hover(true);
+            MaterialWindowAdapter::get(&ui).set_disable_hover(true);
+            let _telemetry_timer = controller::start_telemetry_timer(&ui, &bootstrap);
+            if let Err(err) = ui.run() {
+                android_log_err(&format!("R3X Android UI event loop failed: {err}"));
+            }
+        }
+        Err(err) => {
+            android_log_err(&format!("Failed constructing R3X UI window: {err}"));
+        }
     }
 }

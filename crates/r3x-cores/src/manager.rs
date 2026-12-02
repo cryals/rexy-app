@@ -1,4 +1,5 @@
 use crate::manifests::find_manifest;
+use flate2::read::GzDecoder;
 use r3x_domain::{CoreId, CoreInstallState, R3xError};
 use r3x_security::{
     ArchiveLimits, compute_sha256_file, extract_targz_safely, extract_zip_safely,
@@ -7,7 +8,8 @@ use r3x_security::{
 use r3x_storage::R3xDatabase;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,6 +19,8 @@ pub struct ActiveCoreRecord {
     pub version: String,
     pub binary_path: PathBuf,
     pub sha256: String,
+    #[serde(default)]
+    pub is_bundled: bool,
     pub previous_version: Option<String>,
     pub previous_binary_path: Option<PathBuf>,
     pub previous_sha256: Option<String>,
@@ -25,12 +29,55 @@ pub struct ActiveCoreRecord {
 pub struct CoreManager {
     cores_dir: PathBuf,
     db: Option<Arc<R3xDatabase>>,
+    native_lib_dir: Option<PathBuf>,
+    bundled_dir: Option<PathBuf>,
 }
 
 impl CoreManager {
     #[must_use]
     pub fn new(cores_dir: PathBuf, db: Option<Arc<R3xDatabase>>) -> Self {
-        Self { cores_dir, db }
+        Self {
+            cores_dir,
+            db,
+            native_lib_dir: None,
+            bundled_dir: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_native_lib_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.native_lib_dir = dir;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bundled_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.bundled_dir = dir;
+        self
+    }
+
+    #[must_use]
+    pub fn discover_default_bundled_dir() -> Option<PathBuf> {
+        let dir = std::env::var_os("R3X_BUNDLED_CORES_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|p| p.join("cores")))
+                    .filter(|p| p.is_dir())
+            });
+        #[cfg(target_os = "linux")]
+        let dir = dir.or_else(|| {
+            let sys_cores = PathBuf::from("/usr/share/r3x/cores");
+            sys_cores.is_dir().then_some(sys_cores)
+        });
+        dir
+    }
+
+    #[must_use]
+    pub fn temp_staging_dir(&self, core_id: CoreId) -> PathBuf {
+        self.core_root(core_id).join("_staging")
     }
 
     #[must_use]
@@ -106,6 +153,31 @@ impl CoreManager {
         expected_archive_sha256: &str,
     ) -> Result<ActiveCoreRecord, R3xError> {
         verify_sha256_file(archive_path, expected_archive_sha256)?;
+        self.install_extracted_or_raw(core_id, version, archive_path, true)
+    }
+
+    pub fn install_from_local_file(
+        &self,
+        core_id: CoreId,
+        version: &str,
+        source_path: &Path,
+    ) -> Result<ActiveCoreRecord, R3xError> {
+        self.install_extracted_or_raw(core_id, version, source_path, false)
+    }
+
+    fn install_extracted_or_raw(
+        &self,
+        core_id: CoreId,
+        version: &str,
+        source_path: &Path,
+        strict_archive_ext: bool,
+    ) -> Result<ActiveCoreRecord, R3xError> {
+        if !source_path.is_file() {
+            return Err(R3xError::Validation(format!(
+                "core file does not exist: {}",
+                source_path.display()
+            )));
+        }
 
         let safe_ver = sanitize_filename(version);
         let install_dir = self.core_root(core_id).join(&safe_ver);
@@ -114,33 +186,61 @@ impl CoreManager {
         }
         fs::create_dir_all(&install_dir)?;
 
-        let archive_name = archive_path
+        let file_name = source_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let extracted = if archive_name.ends_with(".zip") {
-            extract_zip_safely(archive_path, &install_dir, ArchiveLimits::default())?
-        } else if archive_name.ends_with(".tar.gz") || archive_name.ends_with(".tgz") {
-            extract_targz_safely(archive_path, &install_dir, ArchiveLimits::default())?
+        let expected_bin = Self::binary_filename(core_id);
+        let expected_stem = expected_bin
+            .strip_suffix(".exe")
+            .unwrap_or(expected_bin)
+            .to_ascii_lowercase();
+
+        let binary_path = if file_name.ends_with(".zip") {
+            let extracted =
+                extract_zip_safely(source_path, &install_dir, ArchiveLimits::default())?;
+            Self::locate_extracted_binary(
+                core_id,
+                &install_dir,
+                expected_bin,
+                &expected_stem,
+                extracted,
+            )?
+        } else if file_name.ends_with(".tar.gz") || file_name.ends_with(".tgz") {
+            let extracted =
+                extract_targz_safely(source_path, &install_dir, ArchiveLimits::default())?;
+            Self::locate_extracted_binary(
+                core_id,
+                &install_dir,
+                expected_bin,
+                &expected_stem,
+                extracted,
+            )?
+        } else if file_name.ends_with(".gz") && !strict_archive_ext {
+            let dest = install_dir.join(expected_bin);
+            let f = File::open(source_path)?;
+            let decoder = GzDecoder::new(f);
+            let max_bytes = 200 * 1024 * 1024u64;
+            let mut limited = decoder.take(max_bytes + 1);
+            let mut out = File::create(&dest)?;
+            let copied = io::copy(&mut limited, &mut out)?;
+            if copied > max_bytes || copied == 0 {
+                let _ = fs::remove_file(&dest);
+                return Err(R3xError::SecurityViolation(format!(
+                    "gzip core binary '{file_name}' size {copied} outside valid bounds"
+                )));
+            }
+            dest
+        } else if !strict_archive_ext {
+            let dest = install_dir.join(expected_bin);
+            fs::copy(source_path, &dest)?;
+            dest
         } else {
             return Err(R3xError::Validation(format!(
-                "unsupported core archive format: {archive_name}"
+                "unsupported core archive format: {file_name}"
             )));
         };
-
-        let expected_bin = Self::binary_filename(core_id);
-        let binary_path = extracted
-            .into_iter()
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(expected_bin))
-            })
-            .ok_or_else(|| R3xError::CoreIncompatible {
-                core: core_id.to_string(),
-                reason: format!("archive missing expected binary '{expected_bin}'"),
-            })?;
 
         #[cfg(unix)]
         {
@@ -158,6 +258,7 @@ impl CoreManager {
             version: safe_ver,
             binary_path: binary_path.clone(),
             sha256: bin_sha256.clone(),
+            is_bundled: false,
             previous_version: prev.as_ref().map(|p| p.version.clone()),
             previous_binary_path: prev.as_ref().map(|p| p.binary_path.clone()),
             previous_sha256: prev.as_ref().map(|p| p.sha256.clone()),
@@ -166,6 +267,58 @@ impl CoreManager {
         self.save_active_record(&record)?;
         self.persist_state_to_db(core_id, &record, &bin_sha256);
         Ok(record)
+    }
+
+    fn locate_extracted_binary(
+        core_id: CoreId,
+        install_dir: &Path,
+        expected_bin: &str,
+        expected_stem: &str,
+        extracted: Vec<PathBuf>,
+    ) -> Result<PathBuf, R3xError> {
+        if let Some(exact) = extracted.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(expected_bin))
+        }) {
+            return Ok(exact.clone());
+        }
+
+        // Fallback: upstream archives (e.g. mihomo-windows-amd64.exe, brook_windows_amd64.exe)
+        let candidate = extracted.into_iter().find(|p| {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            let lower = name.to_ascii_lowercase();
+            let is_non_binary = [
+                ".txt", ".md", ".json", ".yaml", ".yml", ".dat", ".sig", ".dgst", ".service", ".1",
+                ".bash", ".fish", ".zsh",
+            ]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+            if is_non_binary {
+                return false;
+            }
+            if cfg!(target_os = "windows") && !lower.ends_with(".exe") {
+                return false;
+            }
+            lower.starts_with(expected_stem)
+                || (core_id == CoreId::ShadowsocksRust && lower.starts_with("sslocal"))
+        });
+
+        if let Some(found) = candidate {
+            let normalized = install_dir.join(expected_bin);
+            if found != normalized {
+                fs::copy(&found, &normalized)?;
+                return Ok(normalized);
+            }
+            return Ok(found);
+        }
+
+        Err(R3xError::CoreIncompatible {
+            core: core_id.to_string(),
+            reason: format!("archive missing expected binary '{expected_bin}'"),
+        })
     }
 
     pub fn rollback(&self, core_id: CoreId) -> Result<ActiveCoreRecord, R3xError> {
@@ -191,6 +344,7 @@ impl CoreManager {
             version: prev_ver,
             binary_path: prev_bin,
             sha256: prev_sha.clone(),
+            is_bundled: false,
             previous_version: Some(current.version),
             previous_binary_path: Some(current.binary_path),
             previous_sha256: Some(current.sha256),
@@ -213,18 +367,53 @@ impl CoreManager {
         Ok(())
     }
 
-    pub fn verify_installed_binary(&self, core_id: CoreId) -> Result<PathBuf, R3xError> {
-        let rec = self
-            .load_active_record(core_id)?
-            .ok_or_else(|| R3xError::CoreNotInstalled(core_id.to_string()))?;
-        if !rec.binary_path.exists() {
-            return Err(R3xError::CoreNotInstalled(format!(
-                "binary missing at {}",
-                rec.binary_path.display()
-            )));
+    fn discover_bundled_binary(&self, core_id: CoreId) -> Option<ActiveCoreRecord> {
+        let mut candidates = Vec::new();
+        if let Some(ref native_dir) = self.native_lib_dir {
+            let so_name = format!("lib{}.so", Self::binary_filename(core_id).replace('-', ""));
+            candidates.push(native_dir.join(so_name));
         }
-        verify_sha256_file(&rec.binary_path, &rec.sha256)?;
-        Ok(rec.binary_path)
+        if let Some(ref bundled_dir) = self.bundled_dir {
+            candidates.push(bundled_dir.join(Self::binary_filename(core_id)));
+        }
+
+        for candidate in candidates {
+            if candidate.is_file()
+                && let Ok(sha256) = compute_sha256_file(&candidate)
+            {
+                let version = find_manifest(core_id)
+                    .map(|m| m.version)
+                    .unwrap_or_else(|| "bundled".to_owned());
+                return Some(ActiveCoreRecord {
+                    core_id,
+                    version,
+                    binary_path: candidate,
+                    sha256,
+                    is_bundled: true,
+                    previous_version: None,
+                    previous_binary_path: None,
+                    previous_sha256: None,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn verify_installed_binary(&self, core_id: CoreId) -> Result<PathBuf, R3xError> {
+        if let Some(rec) = self.load_active_record(core_id)? {
+            if !rec.binary_path.exists() {
+                return Err(R3xError::CoreNotInstalled(format!(
+                    "binary missing at {}",
+                    rec.binary_path.display()
+                )));
+            }
+            verify_sha256_file(&rec.binary_path, &rec.sha256)?;
+            return Ok(rec.binary_path);
+        }
+        if let Some(bundled) = self.discover_bundled_binary(core_id) {
+            return Ok(bundled.binary_path);
+        }
+        Err(R3xError::CoreNotInstalled(core_id.to_string()))
     }
 
     #[must_use]
@@ -250,6 +439,11 @@ impl CoreManager {
                 && verify_sha256_file(&rec.binary_path, &rec.sha256).is_ok()
             {
                 out.insert(core_id, rec);
+                continue;
+            }
+
+            if let Some(bundled) = self.discover_bundled_binary(core_id) {
+                out.insert(core_id, bundled);
             }
         }
         out

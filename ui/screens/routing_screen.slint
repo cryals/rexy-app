@@ -1,63 +1,100 @@
-import { FilledButton, IconButton, MaterialText, OutlineButton, Switch } from "@material";
+import { FilledButton, IconButton, MaterialText, OutlineButton, ScrollView, Switch } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
 import { R3xIcons } from "../tokens/icons.slint";
 import { R3xAppState } from "../state/app_state.slint";
+import { R3xI18n } from "../tokens/i18n.slint";
 import { ExpressiveCard, SurfaceTier } from "../components/expressive_card.slint";
 import { ConnectedSegmentedGroup } from "../components/connected_button_group.slint";
 import { StackedListItem, StackPosition } from "../components/stacked_list.slint";
 import { CompactTag, StatusPill, StatusTone } from "../components/status_badge.slint";
 import { EmptyStateView } from "../components/empty_error_state.slint";
-import { R3xSwitchRow, R3xTextField } from "../components/input_fields.slint";
+import { R3xFilterChip, R3xSwitchRow, R3xTextField } from "../components/input_fields.slint";
 
 export component RoutingScreen {
     in property <bool> is_desktop: true;
 
     VerticalLayout {
-        spacing: R3xMetrics.space_lg;
+        width: 100%;
+        height: 100%;
+        padding: root.is_desktop ? R3xMetrics.page_desktop : R3xMetrics.page_mobile;
+        spacing: R3xMetrics.space_md;
 
-        HorizontalLayout {
+        if root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
             alignment: space_between;
             spacing: R3xMetrics.space_md;
 
             VerticalLayout {
                 spacing: 2px;
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Маршрутизация и DNS" : "Routing & DNS";
+                    text: R3xI18n.t("routing.title");
                     style: R3xTypography.headline_md;
                     color: R3xPalette.on_surface;
                 }
                 MaterialText {
-                    text: R3xAppState.is_ru
-                        ? "Правила раздельного туннелирования, наборы правил, DNS и конфиг ядер"
-                        : "Split-tunnel rules, rule sets, encrypted DNS resolvers, and raw core config";
+                    text: R3xI18n.t("routing.desc");
                     style: R3xTypography.body_md;
                     color: R3xPalette.on_surface_variant;
                 }
             }
 
             HorizontalLayout {
+                vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 OutlineButton {
-                    text: R3xAppState.is_ru ? "Пресеты LAN" : "Add LAN presets";
+                    height: 40px;
+                    text: R3xI18n.t("routing.presets_btn");
                     icon: R3xIcons.alt_route;
                     clicked => { R3xAppState.add_preset_rules(); }
                 }
                 FilledButton {
-                    text: R3xAppState.is_ru ? "Добавить правило" : "Add rule";
+                    height: 40px;
+                    text: R3xI18n.t("routing.add_rule_btn");
                     icon: R3xIcons.add;
                     clicked => { R3xAppState.open_modal("add_rule"); }
                 }
             }
         }
 
-        ConnectedSegmentedGroup {
+        if !root.is_desktop : VerticalLayout {
+            vertical_stretch: 0;
+            alignment: start;
+            spacing: R3xMetrics.space_sm;
+
+            MaterialText {
+                text: R3xI18n.t("routing.title");
+                style: R3xTypography.headline_md;
+                color: R3xPalette.on_surface;
+            }
+            HorizontalLayout {
+                vertical_stretch: 0;
+                spacing: R3xMetrics.space_sm;
+                OutlineButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xI18n.t("routing.presets_btn");
+                    icon: R3xIcons.alt_route;
+                    clicked => { R3xAppState.add_preset_rules(); }
+                }
+                FilledButton {
+                    height: 40px;
+                    horizontal_stretch: 1;
+                    text: R3xI18n.t("routing.rule_short");
+                    icon: R3xIcons.add;
+                    clicked => { R3xAppState.open_modal("add_rule"); }
+                }
+            }
+        }
+
+        if root.is_desktop : ConnectedSegmentedGroup {
+            vertical_stretch: 0;
             items: [
-                { id: "rules", label: R3xAppState.is_ru ? "Правила" : "Rules", enabled: true, disabled_reason: "" },
-                { id: "rulesets", label: R3xAppState.is_ru ? "Наборы правил" : "Rule Sets", enabled: true, disabled_reason: "" },
+                { id: "rules", label: R3xI18n.t("routing.tab_rules"), enabled: true, disabled_reason: "" },
+                { id: "rulesets", label: R3xI18n.t("routing.tab_sets"), enabled: true, disabled_reason: "" },
                 { id: "dns", label: "DNS", enabled: true, disabled_reason: "" },
-                { id: "raw", label: R3xAppState.is_ru ? "Конфиг ядер" : "Raw Config", enabled: true, disabled_reason: "" },
+                { id: "raw", label: R3xI18n.t("routing.tab_raw"), enabled: true, disabled_reason: "" },
             ];
             current_index <=> R3xAppState.routing_subtab;
             selected(idx, _id) => {
@@ -68,17 +105,37 @@ export component RoutingScreen {
             }
         }
 
-        // Subtab 0: Routing Rules
+        if !root.is_desktop : HorizontalLayout {
+            vertical_stretch: 0;
+            spacing: R3xMetrics.space_xs;
+            R3xFilterChip { stretch: true; label: R3xI18n.t("routing.tab_rules"); selected: R3xAppState.routing_subtab == 0; clicked => { R3xAppState.routing_subtab = 0; } }
+            R3xFilterChip { stretch: true; label: R3xI18n.t("routing.tab_sets_short"); selected: R3xAppState.routing_subtab == 1; clicked => { R3xAppState.routing_subtab = 1; } }
+            R3xFilterChip { stretch: true; label: "DNS"; selected: R3xAppState.routing_subtab == 2; clicked => { R3xAppState.routing_subtab = 2; } }
+            R3xFilterChip { stretch: true; label: R3xI18n.t("routing.tab_raw_short"); selected: R3xAppState.routing_subtab == 3; clicked => { R3xAppState.routing_subtab = 3; R3xAppState.refresh_raw_config(R3xAppState.raw_config_core_index); } }
+        }
+
+        route_scroll := ScrollView {
+            min_width: 0px;
+            vertical_stretch: 1;
+            horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+            content_height: route_body.preferred_height;
+            content_width: route_scroll.visible_width;
+
+            route_body := VerticalLayout {
+                width: route_scroll.visible_width;
+                alignment: start;
+                spacing: R3xMetrics.space_lg;
+
+                // Subtab 0: Routing Rules
         if R3xAppState.routing_subtab == 0 : VerticalLayout {
+            alignment: start;
             spacing: R3xMetrics.space_xs;
 
             if R3xAppState.routing_rules.length == 0 : EmptyStateView {
                 icon: R3xIcons.alt_route;
-                title: R3xAppState.is_ru ? "Правила маршрутизации не настроены" : "No custom routing rules";
-                description: R3xAppState.is_ru
-                    ? "Весь трафик идёт по политике по умолчанию. Добавьте пресеты LAN или создайте правило."
-                    : "Traffic follows default proxy routing. Install LAN/Private bypass presets or add a custom domain/IP/app rule.";
-                action_label: R3xAppState.is_ru ? "Установить пресеты" : "Install LAN presets";
+                title: R3xI18n.t("routing.empty_title");
+                description: R3xI18n.t("routing.empty_desc");
+                action_label: R3xI18n.t("routing.empty_action");
                 action_clicked => { R3xAppState.add_preset_rules(); }
             }
 
@@ -101,23 +158,26 @@ export component RoutingScreen {
                             text: rule.name;
                             style: R3xTypography.title_md;
                             color: R3xPalette.on_surface;
+                            wrap: word_wrap;
                         }
                         MaterialText {
                             text: rule.matcher_summary + " · #" + rule.priority + " · " + rule.group;
                             style: R3xTypography.mono_sm;
                             color: R3xPalette.on_surface_variant;
+                            wrap: word_wrap;
                         }
                     }
 
                     HorizontalLayout {
+                        vertical_stretch: 0;
                         spacing: R3xMetrics.space_sm;
 
                         VerticalLayout {
                             alignment: center;
                             CompactTag {
                                 text: rule.action_label;
-                                tone: rule.action_label == "Block" ? StatusTone.error
-                                    : rule.action_label == "Direct" ? StatusTone.success
+                                tone: rule.action_label == R3xI18n.t("routing.action_block") ? StatusTone.error
+                                    : rule.action_label == R3xI18n.t("routing.action_direct") ? StatusTone.success
                                     : StatusTone.primary;
                             }
                         }
@@ -130,10 +190,12 @@ export component RoutingScreen {
                             }
                         }
 
-                        IconButton {
-                            icon: R3xIcons.delete;
-                            tooltip: "Delete rule";
-                            clicked => { R3xAppState.delete_routing_rule(rule.id); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: R3xIcons.delete;
+                                clicked => { R3xAppState.delete_routing_rule(rule.id); }
+                            }
                         }
                     }
                 }
@@ -142,6 +204,7 @@ export component RoutingScreen {
 
         // Subtab 1: Rule Sets Manager
         if R3xAppState.routing_subtab == 1 : VerticalLayout {
+            alignment: start;
             spacing: R3xMetrics.space_md;
 
             if R3xAppState.rule_sets.length == 0 : ExpressiveCard {
@@ -149,16 +212,15 @@ export component RoutingScreen {
                 corner_radius: R3xMetrics.radius_hero;
                 content_padding: R3xMetrics.space_xl;
                 VerticalLayout {
+                    alignment: start;
                     spacing: R3xMetrics.space_sm;
                     MaterialText {
-                        text: R3xAppState.is_ru ? "Встроенные и внешние наборы правил" : "Built-in & Custom Rule Sets";
+                        text: R3xI18n.t("routing.sets_title");
                         style: R3xTypography.title_large;
                         color: R3xPalette.on_surface;
                     }
                     MaterialText {
-                        text: R3xAppState.is_ru
-                            ? "Наборы geoip-private и geosite-category-ads-all автоматически проецируются в форматы Xray, sing-box и Mihomo."
-                            : "Standard rule sets (geoip:private, geosite:category-ads-all) automatically translate across Xray, sing-box SRS, and Mihomo rules.";
+                        text: R3xI18n.t("routing.sets_desc");
                         style: R3xTypography.body_md;
                         color: R3xPalette.on_surface_variant;
                         wrap: word_wrap;
@@ -171,21 +233,23 @@ export component RoutingScreen {
         if R3xAppState.routing_subtab == 2 : ExpressiveCard {
             tier: SurfaceTier.standard;
             corner_radius: R3xMetrics.radius_hero;
-            content_padding: R3xMetrics.space_xl;
+            content_padding: root.is_desktop ? R3xMetrics.space_xl : R3xMetrics.space_lg;
 
             VerticalLayout {
+                alignment: start;
                 spacing: R3xMetrics.space_lg;
 
                 MaterialText {
-                    text: R3xAppState.is_ru ? "Конфигурация DNS и защита от утечек" : "DNS Configuration & Leak Protection";
+                    text: R3xI18n.t("dns.title");
                     style: R3xTypography.title_large;
                     color: R3xPalette.on_surface;
+                    wrap: word_wrap;
                 }
 
                 ConnectedSegmentedGroup {
                     items: [
-                        { id: "system", label: "System", enabled: true, disabled_reason: "" },
-                        { id: "custom", label: "Custom", enabled: true, disabled_reason: "" },
+                        { id: "system", label: R3xI18n.t("dns.mode_system"), enabled: true, disabled_reason: "" },
+                        { id: "custom", label: R3xI18n.t("dns.mode_custom"), enabled: true, disabled_reason: "" },
                         { id: "doh", label: "DoH", enabled: true, disabled_reason: "" },
                         { id: "dot", label: "DoT", enabled: true, disabled_reason: "" },
                         { id: "doq", label: "DoQ", enabled: true, disabled_reason: "" },
@@ -194,14 +258,14 @@ export component RoutingScreen {
                 }
 
                 R3xTextField {
-                    label: R3xAppState.is_ru ? "Основной DNS-резолвер" : "Primary DNS resolver";
+                    label: R3xI18n.t("dns.primary_label");
                     placeholder: "https://1.1.1.1/dns-query";
                     monospace: true;
                     text <=> R3xAppState.dns_primary_address;
                 }
 
                 R3xTextField {
-                    label: R3xAppState.is_ru ? "Резервный DNS-резолвер" : "Fallback DNS resolver";
+                    label: R3xI18n.t("dns.fallback_label");
                     placeholder: "tls://9.9.9.9";
                     monospace: true;
                     text <=> R3xAppState.dns_fallback_address;
@@ -209,8 +273,8 @@ export component RoutingScreen {
 
                 ConnectedSegmentedGroup {
                     items: [
-                        { id: "off", label: R3xAppState.is_ru ? "Защита: Выкл" : "Leak Guard: Off", enabled: true, disabled_reason: "" },
-                        { id: "strict", label: R3xAppState.is_ru ? "Только туннель" : "Strict Tunnel Only", enabled: true, disabled_reason: "" },
+                        { id: "off", label: R3xI18n.t("dns.leak_off"), enabled: true, disabled_reason: "" },
+                        { id: "strict", label: R3xI18n.t("dns.leak_strict"), enabled: true, disabled_reason: "" },
                         { id: "fakeip", label: "FakeIP", enabled: true, disabled_reason: "" },
                     ];
                     current_index <=> R3xAppState.dns_leak_mode_index;
@@ -218,13 +282,14 @@ export component RoutingScreen {
 
                 R3xSwitchRow {
                     position: StackPosition.only;
-                    title: R3xAppState.is_ru ? "Разрешить IPv6-запросы DNS" : "Enable IPv6 DNS resolution";
-                    subtitle: R3xAppState.is_ru ? "Оставьте выключенным на сетях только с IPv4" : "Keep disabled on IPv4-only networks to avoid AAAA leaks";
+                    title: R3xI18n.t("dns.ipv6_title");
+                    subtitle: R3xI18n.t("dns.ipv6_sub");
                     checked: R3xAppState.dns_ipv6;
                     toggled(v) => { R3xAppState.dns_ipv6 = v; }
                 }
 
-                HorizontalLayout {
+                if root.is_desktop : HorizontalLayout {
+                    vertical_stretch: 0;
                     alignment: space_between;
                     spacing: R3xMetrics.space_md;
 
@@ -234,14 +299,46 @@ export component RoutingScreen {
                     }
 
                     HorizontalLayout {
+                        vertical_stretch: 0;
                         spacing: R3xMetrics.space_sm;
                         OutlineButton {
-                            text: R3xAppState.is_ru ? "Проверить DNS" : "Test DNS probe";
+                            height: 40px;
+                            text: R3xI18n.t("dns.test_btn");
                             icon: R3xIcons.speed;
                             clicked => { R3xAppState.test_dns_clicked(); }
                         }
                         FilledButton {
-                            text: R3xAppState.is_ru ? "Сохранить DNS" : "Save DNS";
+                            height: 40px;
+                            text: R3xI18n.t("dns.save_btn");
+                            icon: R3xIcons.check;
+                            clicked => { R3xAppState.save_dns_config(); }
+                        }
+                    }
+                }
+
+                if !root.is_desktop : VerticalLayout {
+                    alignment: start;
+                    spacing: R3xMetrics.space_sm;
+
+                    StatusPill {
+                        label: R3xAppState.dns_test_status;
+                        tone: StatusTone.neutral;
+                    }
+
+                    HorizontalLayout {
+                        vertical_stretch: 0;
+                        spacing: R3xMetrics.space_sm;
+                        OutlineButton {
+                            height: 40px;
+                            horizontal_stretch: 1;
+                            text: R3xI18n.t("dns.test_short");
+                            icon: R3xIcons.speed;
+                            clicked => { R3xAppState.test_dns_clicked(); }
+                        }
+                        FilledButton {
+                            height: 40px;
+                            horizontal_stretch: 1;
+                            text: R3xI18n.t("dns.save_btn");
                             icon: R3xIcons.check;
                             clicked => { R3xAppState.save_dns_config(); }
                         }
@@ -254,35 +351,38 @@ export component RoutingScreen {
         if R3xAppState.routing_subtab == 3 : ExpressiveCard {
             tier: SurfaceTier.standard;
             corner_radius: R3xMetrics.radius_hero;
-            content_padding: R3xMetrics.space_xl;
+            content_padding: root.is_desktop ? R3xMetrics.space_xl : R3xMetrics.space_lg;
 
             VerticalLayout {
+                alignment: start;
                 spacing: R3xMetrics.space_md;
 
                 HorizontalLayout {
+                    vertical_stretch: 0;
                     alignment: space_between;
                     MaterialText {
-                        text: R3xAppState.is_ru ? "Предпросмотр сгенерированной конфигурации" : "Generated Core Configuration Preview";
+                        horizontal_stretch: 1;
+                        text: R3xI18n.t("routing.raw_title");
                         style: R3xTypography.title_large;
                         color: R3xPalette.on_surface;
+                        wrap: word_wrap;
                     }
                     OutlineButton {
-                        text: R3xAppState.is_ru ? "Обновить" : "Regenerate";
+                        height: 40px;
+                        text: R3xI18n.t("routing.raw_regenerate");
                         icon: R3xIcons.refresh;
                         clicked => { R3xAppState.refresh_raw_config(R3xAppState.raw_config_core_index); }
                     }
                 }
 
                 StatusPill {
-                    label: R3xAppState.is_ru
-                        ? "Только чтение — секреты замаскированы; параметры берутся из активного профиля и правил"
-                        : "Read-only generated output — derived safely from selected profile and routing rules";
+                    label: R3xI18n.t("routing.raw_readonly");
                     tone: StatusTone.warning;
                 }
 
                 ConnectedSegmentedGroup {
                     items: [
-                        { id: "xray", label: "Xray-core (JSON)", enabled: true, disabled_reason: "" },
+                        { id: "xray", label: "Xray (JSON)", enabled: true, disabled_reason: "" },
                         { id: "sing-box", label: "sing-box (JSON)", enabled: true, disabled_reason: "" },
                         { id: "mihomo", label: "Mihomo (YAML)", enabled: true, disabled_reason: "" },
                     ];
@@ -291,13 +391,14 @@ export component RoutingScreen {
                 }
 
                 Rectangle {
-                    min_height: 260px;
+                    min_height: 240px;
                     background: R3xPalette.surface_container_lowest;
                     border_radius: R3xMetrics.radius_md;
                     border_width: 1px;
                     border_color: R3xPalette.outline_variant;
 
                     VerticalLayout {
+                        alignment: start;
                         padding: R3xMetrics.space_md;
                         MaterialText {
                             text: R3xAppState.raw_config_preview;
@@ -307,6 +408,8 @@ export component RoutingScreen {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

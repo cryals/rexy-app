@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0-rc.1)"
+        description: "Release tag (e.g. v1.2.0)"
         required: true
-        default: "v0.1.0-rc.1"
+        default: "v1.2.0"
 
 permissions:
   contents: write
@@ -51,6 +51,8 @@ jobs:
         with:
           python-version: "3.12"
       - shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .\packaging\windows\package-portable.ps1 -DistDir dist
       - uses: actions/upload-artifact@v4
         with:
@@ -69,7 +71,9 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
-      - run: |
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libdbus-1-dev libfontconfig1-dev libfreetype-dev \
@@ -105,7 +109,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install Android platform-36 & NDK 27
+      - name: Install Android platform-36 & NDK 30
         run: |
           ANDROID_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(command -v sdkmanager || ls -1 "$ANDROID_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1)"
@@ -115,26 +119,33 @@ jobs:
           fi
           echo "ANDROID_HOME=$ANDROID_ROOT" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
       - name: Set up Gradle 8.13 (AGP 8.9.1 compatible)
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
       - name: Build Android ARM64 library and APK
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          export NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/30.0.16248370"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK"
+          export NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android29-clang"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang++"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
           cargo build --lib --target aarch64-linux-android --release --locked
           mkdir -p platform/android/app/src/main/jniLibs/arm64-v8a dist
           cp target/aarch64-linux-android/release/libr3x_app_lib.so platform/android/app/src/main/jniLibs/arm64-v8a/
-          (cd platform/android && gradle assembleDebug)
-          cp platform/android/app/build/outputs/apk/debug/*.apk dist/r3x-0.1.0-android-arm64-debug.apk
+          python3 packaging/fetch-bundled-cores.py --platform android --out-dir platform/android/app/src/main/jniLibs/arm64-v8a
+          (cd platform/android && gradle assembleRelease)
+          cp platform/android/app/build/outputs/apk/release/*.apk dist/r3x-1.2.0-android-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: dist/r3x-0.1.0-android-arm64-debug.apk
+          path: dist/r3x-1.2.0-android-arm64.apk
           if-no-files-found: warn
 
   publish-release:

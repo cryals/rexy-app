@@ -20,13 +20,14 @@ Uses `[profile.release]` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, 
 .\packaging\windows\package-portable.ps1 -DistDir dist
 ```
 
-Verified local output (`2026-11-28`):
+Verified local output (`2026-12-02`):
 
-- `dist/r3x-app.exe` — `32,522,240` bytes (`31.02` MiB), SHA-256 `e883e809251452cd061b927d6dc01404445a91c65f6048b93184660fdfba0f02`
-- `dist/r3x-daemon.exe` — `10,594,816` bytes (`10.10` MiB), SHA-256 `1377da70e5500b772dbaeba34f33d976d84e9e0d410037ac6f3e5d5d7f828632`
-- `dist/r3x.exe` — `10,246,656` bytes (`9.77` MiB), SHA-256 `5e7b6bca6c13c45735e89b16cff79a691772ae8f33be15e48d1c9682d4777fc9`
-- `dist/r3x-0.1.0-windows-x86_64-portable.zip` — `22,233,141` bytes (`21.20` MiB), SHA-256 `8d9e5b74d1f3e00ecbdca9841d490500f8711d74f8e74a9bef2f610cdcde5f73`
-- `dist/r3x-sbom.cdx.json` — `204,789` bytes (`752` packages), SHA-256 `8599d1f3e2bfdaa388c1a27aa55833fb7c2120aa9df2c644ffa4b61c86c5d8a7`
+- `dist/r3x-app.exe` — `36,761,600` bytes (`35.06` MiB), SHA-256 `5a79b187d17252a8c2ceed9ce60ead8c09eef2ad4bb65a104647dc0d31ef7712`
+- `dist/r3x-daemon.exe` — `10,748,416` bytes (`10.25` MiB), SHA-256 `09d4a5d0cf23bfa8dfa2c71a09323494437045e07780b121b561c6151d6fe424`
+- `dist/r3x.exe` — `10,357,248` bytes (`9.88` MiB), SHA-256 `948ef65720fbd8639da4b63ca2f542dc6e87a4be7e3f567ae0bbd690603d558c`
+- `dist/cores/xray.exe` (`34,864,640` bytes) & `dist/cores/sing-box.exe` (`82,455,040` bytes, `v1.14.7`) bundled offline inside the portable ZIP
+- `dist/r3x-1.2.0-windows-x86_64-portable.zip` — `65,136,404` bytes (`62.12` MiB), SHA-256 `70b19b81c4ba8398fbba1d1bff00e993034c169b6804c4cc01d0f92a4ba51d1f`
+- `dist/r3x-sbom.cdx.json` — `205,327` bytes (`754` packages), SHA-256 `5c38a7ce2402d804733caf68e8c1b2baf228e77e4a9673fde2578c6ef9e00a89`
 
 ## 4. Inno Setup Installer
 
@@ -34,4 +35,4 @@ Verified local output (`2026-11-28`):
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\windows\r3x-installer.iss
 ```
 
-CI automation in `.github/workflows/windows.yml` installs Inno Setup via Chocolatey and compiles `r3x-0.1.0-windows-x86_64-setup.exe`.
+CI automation in `.github/workflows/windows.yml` installs Inno Setup via Chocolatey and compiles `r3x-1.2.0-windows-x86_64-setup.exe`.

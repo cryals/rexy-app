@@ -22,8 +22,10 @@ component SegmentedSegment {
     property <length> left_radius: root.is_first ? R3xMetrics.radius_full : R3xMetrics.radius_inner;
     property <length> right_radius: root.is_last ? R3xMetrics.radius_full : R3xMetrics.radius_inner;
 
-    min_height: R3xMetrics.touch_target_min;
+    height: 44px;
+    vertical_stretch: 0;
     horizontal_stretch: 1;
+    min_width: 0px;
     accessible-role: button;
     accessible-label: root.item.label;
     accessible-enabled: root.item.enabled;
@@ -50,7 +52,6 @@ component SegmentedSegment {
             height: 100%;
             enabled: root.item.enabled;
             color: root.selected ? R3xPalette.on_secondary_container : R3xPalette.on_surface;
-            tooltip: root.item.enabled ? root.item.label : root.item.disabled_reason;
 
             HorizontalLayout {
                 alignment: center;
@@ -91,6 +92,9 @@ export component ConnectedSegmentedGroup {
 
     callback selected(index: int, id: string);
 
+    height: 44px;
+    vertical_stretch: 0;
+
     HorizontalLayout {
         spacing: R3xMetrics.space_xs;
 
@@ -128,8 +132,9 @@ export component ConnectedGroupButton {
     property <length> left_r: root.position == GroupPosition.first ? R3xMetrics.radius_full : R3xMetrics.radius_inner;
     property <length> right_r: root.position == GroupPosition.last ? R3xMetrics.radius_full : R3xMetrics.radius_inner;
 
-    min_height: root.min_btn_height;
-    min_width: root.label == "" ? 36px : layout.min_width;
+    height: root.min_btn_height;
+    vertical_stretch: 0;
+    min_width: root.label == "" ? 40px : layout.min_width;
     accessible-role: button;
     accessible-label: root.label == "" ? root.tooltip : root.label;
     accessible-enabled: root.enabled;
@@ -147,7 +152,6 @@ export component ConnectedGroupButton {
             width: 100%;
             height: 100%;
             enabled: root.enabled;
-            tooltip: root.tooltip;
             color: root.emphasized ? R3xPalette.on_secondary_container : R3xPalette.on_surface;
 
             layout := HorizontalLayout {

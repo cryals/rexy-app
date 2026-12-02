@@ -13,9 +13,11 @@ R3X (`GPL-3.0-only`) builds on the following open-source projects and templates.
 - `interprocess` — 0BSD OR Apache-2.0
 - `directories`, `zip`, `flate2`, `tar`, `keyring` — MIT / Apache-2.0
 
-## External Network Cores (Planned Integration & Manifests)
+## Bundled & Managed Network Cores
+Official releases bundle **Xray-core** and **sing-box** (`cores/` on Windows & Linux, `libxray.so`, `libsingbox.so`, and `libtun2socks.so` in Android `jniLibs/arm64-v8a/`) for immediate out-of-the-box connectivity; users can update or swap any core anytime inside R3X Core Manager.
 - **Xray-core** (`XTLS/Xray-core`) — MPL-2.0
-- **sing-box** (`SagerNet/sing-box`) — GPL-3.0 (plus upstream naming notice)
+- **sing-box** (`SagerNet/sing-box`) — GPL-3.0-or-later (plus upstream naming notice)
+- **tun2socks** (`xjasonlyu/tun2socks`, Android TUN bridge) — MIT
 - **Mihomo** (`MetaCubeX/mihomo`) — GPL-3.0 (plus upstream trademark notice)
 - **Hysteria 2** (`apernet/hysteria`) — MIT
 - **AmneziaWG** (`amnezia-vpn`) — MIT

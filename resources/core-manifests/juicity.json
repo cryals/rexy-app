@@ -22,7 +22,7 @@
     "supports_stats": false,
     "supports_dns": false
   },
-  "limitations": ["Proxy mode only; QUIC congestion-controlled protocol (Wave 3)."],
+  "limitations": ["Proxy mode only; QUIC congestion-controlled protocol."],
   "integration_type": "external_binary",
   "changelog_summary": "Juicity QUIC proxy client."
 }

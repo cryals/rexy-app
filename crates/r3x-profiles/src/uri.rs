@@ -41,45 +41,177 @@ fn percent_decode(raw: &str) -> String {
         .join("&")
 }
 
-fn infer_country_code(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
+#[must_use]
+pub fn infer_country_code(name: &str) -> Option<String> {
+    // 1. Decode Unicode Regional Indicator flag pairs (e.g. 🇵🇱 -> PL, 🇩🇪 -> DE, 🇪🇬 -> EG)
+    let mut prev_ri: Option<char> = None;
+    for ch in name.chars() {
+        let cp = ch as u32;
+        if (0x1F1E6..=0x1F1FF).contains(&cp) {
+            let letter = char::from_u32(b'A' as u32 + (cp - 0x1F1E6))?;
+            if let Some(first) = prev_ri {
+                let code = format!("{first}{letter}");
+                return Some(code);
+            }
+            prev_ri = Some(letter);
+        } else {
+            prev_ri = None;
+        }
+    }
+
+    // 2. Match English & Russian country and city keywords
+    let lower = name.to_lowercase();
     for (kw, code) in [
         ("germany", "DE"),
         ("frankfurt", "DE"),
+        ("berlin", "DE"),
+        ("munich", "DE"),
+        ("германи", "DE"),
+        ("франкфурт", "DE"),
+        ("берлин", "DE"),
+        ("мюнхен", "DE"),
         ("poland", "PL"),
         ("warsaw", "PL"),
+        ("польш", "PL"),
+        ("варшав", "PL"),
         ("netherlands", "NL"),
         ("amsterdam", "NL"),
+        ("нидерланд", "NL"),
+        ("голланд", "NL"),
+        ("амстердам", "NL"),
+        ("egypt", "EG"),
+        ("cairo", "EG"),
+        ("египет", "EG"),
+        ("египт", "EG"),
+        ("каир", "EG"),
         ("united states", "US"),
         ("usa", "US"),
+        ("new york", "US"),
+        ("los angeles", "US"),
+        ("miami", "US"),
+        ("сша", "US"),
+        ("америк", "US"),
+        ("нью-йорк", "US"),
         ("united kingdom", "GB"),
         ("london", "GB"),
+        ("britain", "GB"),
+        ("великобритан", "GB"),
+        ("лондон", "GB"),
         ("finland", "FI"),
         ("helsinki", "FI"),
+        ("финлянд", "FI"),
+        ("хельсинк", "FI"),
         ("sweden", "SE"),
         ("stockholm", "SE"),
+        ("швеци", "SE"),
+        ("стокгольм", "SE"),
         ("france", "FR"),
         ("paris", "FR"),
+        ("франци", "FR"),
+        ("париж", "FR"),
         ("switzerland", "CH"),
         ("zurich", "CH"),
+        ("швейцар", "CH"),
+        ("цюрих", "CH"),
         ("japan", "JP"),
         ("tokyo", "JP"),
+        ("osaka", "JP"),
+        ("япони", "JP"),
+        ("токио", "JP"),
         ("singapore", "SG"),
+        ("сингапур", "SG"),
         ("canada", "CA"),
+        ("toronto", "CA"),
+        ("канад", "CA"),
         ("turkey", "TR"),
+        ("istanbul", "TR"),
+        ("турци", "TR"),
+        ("стамбул", "TR"),
         ("hong kong", "HK"),
+        ("гонконг", "HK"),
         ("ukraine", "UA"),
+        ("kyiv", "UA"),
+        ("украин", "UA"),
+        ("киев", "UA"),
         ("russia", "RU"),
+        ("moscow", "RU"),
+        ("petersburg", "RU"),
+        ("росси", "RU"),
+        ("москв", "RU"),
+        ("петербург", "RU"),
+        ("спб", "RU"),
+        ("austria", "AT"),
+        ("vienna", "AT"),
+        ("австри", "AT"),
+        ("вена", "AT"),
+        ("czech", "CZ"),
+        ("prague", "CZ"),
+        ("чехи", "CZ"),
+        ("прага", "CZ"),
+        ("italy", "IT"),
+        ("milan", "IT"),
+        ("rome", "IT"),
+        ("итали", "IT"),
+        ("милан", "IT"),
+        ("spain", "ES"),
+        ("madrid", "ES"),
+        ("испани", "ES"),
+        ("мадрид", "ES"),
+        ("dubai", "AE"),
+        ("emirates", "AE"),
+        ("дуба", "AE"),
+        ("оаэ", "AE"),
+        ("kazakhstan", "KZ"),
+        ("almaty", "KZ"),
+        ("казахстан", "KZ"),
+        ("алмат", "KZ"),
+        ("australia", "AU"),
+        ("sydney", "AU"),
+        ("австрали", "AU"),
+        ("сидне", "AU"),
+        ("korea", "KR"),
+        ("seoul", "KR"),
+        ("коре", "KR"),
+        ("сеул", "KR"),
+        ("brazil", "BR"),
+        ("бразил", "BR"),
+        ("india", "IN"),
+        ("инди", "IN"),
+        ("norway", "NO"),
+        ("oslo", "NO"),
+        ("норвег", "NO"),
+        ("осло", "NO"),
+        ("denmark", "DK"),
+        ("дани", "DK"),
+        ("belgium", "BE"),
+        ("бельги", "BE"),
+        ("latvia", "LV"),
+        ("riga", "LV"),
+        ("латви", "LV"),
+        ("рига", "LV"),
+        ("lithuania", "LT"),
+        ("литв", "LT"),
+        ("estonia", "EE"),
+        ("tallinn", "EE"),
+        ("эстон", "EE"),
+        ("таллин", "EE"),
+        ("iran", "IR"),
+        ("иран", "IR"),
     ] {
         if lower.contains(kw) {
             return Some(code.to_owned());
         }
     }
+
+    // 3. Match delimited ISO country tokens (e.g. "PL |", "[DE]", "EG-1")
     for token in name.split(|c: char| !c.is_ascii_alphanumeric()) {
         let up = token.to_ascii_uppercase();
         let code = match up.as_str() {
-            "DE" | "PL" | "NL" | "US" | "GB" | "FI" | "SE" | "FR" | "CH" | "JP" | "SG" | "CA"
-            | "TR" | "HK" | "UA" | "RU" => Some(up.as_str()),
+            "DE" | "PL" | "NL" | "EG" | "US" | "GB" | "FI" | "SE" | "FR" | "CH" | "JP" | "SG"
+            | "CA" | "TR" | "HK" | "UA" | "RU" | "AT" | "CZ" | "IT" | "ES" | "AE" | "KZ" | "AU"
+            | "KR" | "BR" | "IN" | "NO" | "DK" | "BE" | "LV" | "LT" | "EE" | "IR" => {
+                Some(up.as_str())
+            }
             "UK" => Some("GB"),
             _ => None,
         };
