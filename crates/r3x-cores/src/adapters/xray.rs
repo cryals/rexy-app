@@ -1,3 +1,4 @@
+use super::common::{is_process_alive, write_secret_file};
 use crate::manifests::find_manifest;
 use crate::supervisor::{
     ProcessRegistry, SupervisedProcess, probe_tcp_ready, read_process_metrics,
@@ -5,8 +6,9 @@ use crate::supervisor::{
 use chrono::Utc;
 use parking_lot::RwLock;
 use r3x_domain::{
-    CoreCapabilities, CoreId, CoreManifest, DnsMode, FlowType, LogEntry, Profile, ProtocolType,
-    R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus, TransportConfig,
+    CoreCapabilities, CoreId, CoreManifest, DnsLeakProtectionMode, DnsMode, FlowType, LogEntry,
+    Profile, ProtocolType, R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus,
+    TransportConfig,
 };
 use r3x_engine::{
     BoxFuture, CoreAdapter, CoreConfigContext, CoreHealth, CoreStats, GeneratedCoreConfig,
@@ -23,6 +25,7 @@ use tokio::sync::mpsc;
 pub struct XrayAdapter {
     manifest: CoreManifest,
     binary_path: RwLock<Option<PathBuf>>,
+    geo_dir: RwLock<Option<PathBuf>>,
     processes: ProcessRegistry,
 }
 
@@ -64,8 +67,19 @@ impl XrayAdapter {
         Self {
             manifest,
             binary_path: RwLock::new(binary_path),
+            geo_dir: RwLock::new(None),
             processes: ProcessRegistry::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_geo_dir(self, dir: Option<PathBuf>) -> Self {
+        *self.geo_dir.write() = dir;
+        self
+    }
+
+    pub fn set_geo_dir(&self, dir: Option<PathBuf>) {
+        *self.geo_dir.write() = dir;
     }
 
     pub fn set_binary_path(&self, path: Option<PathBuf>) {
@@ -319,6 +333,71 @@ impl XrayAdapter {
         }
         rules
     }
+
+    /// Renders Xray JSON config purely in memory without touching the filesystem.
+    pub fn render_config_preview(ctx: &CoreConfigContext) -> Result<String, R3xError> {
+        let listen_ip = if ctx.allow_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
+        let outbound = Self::build_outbound(&ctx.profile)?;
+        let strict_dns = !matches!(ctx.dns.leak_protection, DnsLeakProtectionMode::Off);
+        let dns_server = match ctx.dns.primary.mode {
+            DnsMode::System if strict_dns => json!("1.1.1.1"),
+            DnsMode::System => json!("localhost"),
+            _ => json!(ctx.dns.primary.address),
+        };
+        let mut cfg = json!({
+            "log": { "loglevel": "warning" },
+            "stats": {},
+            "dns": {
+                "servers": if matches!(ctx.dns.leak_protection, DnsLeakProtectionMode::FakeIp) {
+                    vec![json!("fakedns"), dns_server]
+                } else {
+                    vec![dns_server]
+                }
+            },
+            "inbounds": [
+                {
+                    "tag": "socks-in",
+                    "port": ctx.socks_port,
+                    "listen": listen_ip,
+                    "protocol": "socks",
+                    "settings": { "udp": true, "ip": "127.0.0.1" },
+                    "sniffing": {
+                        "enabled": true,
+                        "destOverride": if matches!(ctx.dns.leak_protection, DnsLeakProtectionMode::FakeIp) {
+                            vec!["http", "tls", "fakedns"]
+                        } else {
+                            vec!["http", "tls"]
+                        }
+                    }
+                },
+                {
+                    "tag": "http-in",
+                    "port": ctx.http_port,
+                    "listen": listen_ip,
+                    "protocol": "http",
+                    "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
+                }
+            ],
+            "outbounds": [
+                outbound,
+                { "tag": "direct", "protocol": "freedom" },
+                { "tag": "block", "protocol": "blackhole" }
+            ],
+            "routing": {
+                "domainStrategy": "AsIs",
+                "rules": Self::build_routing_rules(ctx)
+            }
+        });
+        if matches!(ctx.dns.leak_protection, DnsLeakProtectionMode::FakeIp) {
+            cfg["fakedns"] = json!([{ "ipPool": "198.18.0.0/15", "poolSize": 65535 }]);
+        }
+        serde_json::to_string_pretty(&cfg)
+            .map_err(|e| R3xError::Storage(format!("serialize xray config: {e}")))
+    }
 }
 
 impl CoreAdapter for XrayAdapter {
@@ -382,52 +461,9 @@ impl CoreAdapter for XrayAdapter {
         ctx: &'a CoreConfigContext,
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
-            let listen_ip = if ctx.allow_lan {
-                "0.0.0.0"
-            } else {
-                "127.0.0.1"
-            };
-            let outbound = Self::build_outbound(&ctx.profile)?;
-            let dns_server = match ctx.dns.primary.mode {
-                DnsMode::System => json!("localhost"),
-                _ => json!(ctx.dns.primary.address),
-            };
-            let cfg = json!({
-                "log": { "loglevel": "warning" },
-                "stats": {},
-                "dns": { "servers": [dns_server] },
-                "inbounds": [
-                    {
-                        "tag": "socks-in",
-                        "port": ctx.socks_port,
-                        "listen": listen_ip,
-                        "protocol": "socks",
-                        "settings": { "udp": true, "ip": "127.0.0.1" },
-                        "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-                    },
-                    {
-                        "tag": "http-in",
-                        "port": ctx.http_port,
-                        "listen": listen_ip,
-                        "protocol": "http",
-                        "sniffing": { "enabled": true, "destOverride": ["http", "tls"] }
-                    }
-                ],
-                "outbounds": [
-                    outbound,
-                    { "tag": "direct", "protocol": "freedom" },
-                    { "tag": "block", "protocol": "blackhole" }
-                ],
-                "routing": {
-                    "domainStrategy": "AsIs",
-                    "rules": Self::build_routing_rules(ctx)
-                }
-            });
-
             let config_path = ctx.work_dir.join("xray.json");
-            let contents = serde_json::to_string_pretty(&cfg)
-                .map_err(|e| R3xError::Storage(format!("serialize xray config: {e}")))?;
-            fs::write(&config_path, &contents)?;
+            let contents = Self::render_config_preview(ctx)?;
+            write_secret_file(&config_path, &contents)?;
 
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Xray,
@@ -462,13 +498,24 @@ impl CoreAdapter for XrayAdapter {
                 "-c".to_owned(),
                 config.config_path.to_string_lossy().into_owned(),
             ];
-            let proc_handle = Arc::new(SupervisedProcess::spawn(
-                CoreId::Xray,
-                &binary,
-                &args,
-                &work_dir,
-                log_tx,
-            )?);
+            let geo_path =
+                self.geo_dir.read().clone().filter(|dir| {
+                    dir.join("geoip.dat").is_file() && dir.join("geosite.dat").is_file()
+                });
+            let proc_handle = Arc::new(if let Some(ref geo) = geo_path {
+                let geo_str = geo.to_string_lossy().into_owned();
+                SupervisedProcess::spawn_with_env(
+                    CoreId::Xray,
+                    &binary,
+                    &args,
+                    &work_dir,
+                    &[("XRAY_LOCATION_ASSET", geo_str.as_str())],
+                    log_tx,
+                    None,
+                )?
+            } else {
+                SupervisedProcess::spawn(CoreId::Xray, &binary, &args, &work_dir, log_tx)?
+            });
             let pid = proc_handle.pid;
             self.processes.insert(proc_handle);
             Ok(RunningCoreHandle {
@@ -520,6 +567,10 @@ impl CoreAdapter for XrayAdapter {
         })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,
@@ -539,7 +590,7 @@ impl CoreAdapter for XrayAdapter {
             if let Some(pid) = handle.pid
                 && let Some(proc_handle) = self.processes.remove(pid)
             {
-                proc_handle.terminate()?;
+                proc_handle.terminate().await?;
             }
             Ok(())
         })

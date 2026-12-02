@@ -5,6 +5,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+const MAX_RULES_IMPORT_BYTES: usize = 4 * 1024 * 1024;
+
 pub struct RoutingManager {
     db: Arc<R3xDatabase>,
 }
@@ -35,21 +37,19 @@ impl RoutingManager {
     }
 
     pub fn toggle_rule(&self, id: Uuid, enabled: bool) -> Result<(), R3xError> {
-        let mut rules = self.db.list_routing_rules()?;
-        let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
+        let Some(mut rule) = self.db.get_routing_rule(id)? else {
             return Err(R3xError::Validation(format!("routing rule {id} not found")));
         };
         rule.enabled = enabled;
-        self.db.upsert_routing_rule(rule)
+        self.db.upsert_routing_rule(&rule)
     }
 
     pub fn set_priority(&self, id: Uuid, priority: i32) -> Result<(), R3xError> {
-        let mut rules = self.db.list_routing_rules()?;
-        let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
+        let Some(mut rule) = self.db.get_routing_rule(id)? else {
             return Err(R3xError::Validation(format!("routing rule {id} not found")));
         };
         rule.priority = priority;
-        self.db.upsert_routing_rule(rule)
+        self.db.upsert_routing_rule(&rule)
     }
 
     pub fn list_rule_sets(&self) -> Result<Vec<RuleSet>, R3xError> {
@@ -71,12 +71,16 @@ impl RoutingManager {
 
     pub fn install_default_presets(&self) -> Result<usize, R3xError> {
         let existing = self.db.list_routing_rules()?;
-        let mut added = 0usize;
+        let mut to_add = Vec::new();
         for preset in default_rule_presets() {
             if !existing.iter().any(|r| r.name == preset.name) {
-                self.upsert_rule(&preset)?;
-                added += 1;
+                validate_rule(&preset)?;
+                to_add.push(preset);
             }
+        }
+        let added = to_add.len();
+        if !to_add.is_empty() {
+            self.db.upsert_routing_rules_batch(&to_add)?;
         }
         Ok(added)
     }
@@ -88,17 +92,32 @@ impl RoutingManager {
     }
 
     pub fn import_rules_json(&self, raw: &str) -> Result<usize, R3xError> {
+        if raw.len() > MAX_RULES_IMPORT_BYTES {
+            return Err(R3xError::SecurityViolation(
+                "routing rules JSON payload exceeds 4 MB limit".to_owned(),
+            ));
+        }
         let rules: Vec<RoutingRule> = serde_json::from_str(raw)
             .map_err(|e| R3xError::Validation(format!("invalid rules JSON: {e}")))?;
         for rule in &rules {
             validate_rule(rule)?;
         }
         let count = rules.len();
-        for rule in &rules {
-            self.db.upsert_routing_rule(rule)?;
-        }
+        self.db.upsert_routing_rules_batch(&rules)?;
         Ok(count)
     }
+}
+
+fn reject_rule_delimiter_or_control(label: &str, value: &str) -> Result<(), R3xError> {
+    if value
+        .chars()
+        .any(|c| c == ',' || c == '\r' || c == '\n' || c == '\0' || c.is_control())
+    {
+        return Err(R3xError::SecurityViolation(format!(
+            "{label} contains forbidden delimiter or control characters"
+        )));
+    }
+    Ok(())
 }
 
 pub fn validate_rule(rule: &RoutingRule) -> Result<(), R3xError> {
@@ -107,6 +126,8 @@ pub fn validate_rule(rule: &RoutingRule) -> Result<(), R3xError> {
             "routing rule name cannot be empty".to_owned(),
         ));
     }
+    reject_rule_delimiter_or_control(&format!("rule '{}' name", rule.name), &rule.name)?;
+    reject_rule_delimiter_or_control(&format!("rule '{}' group", rule.name), &rule.group)?;
     match &rule.matcher {
         RuleMatcher::Domain(v)
         | RuleMatcher::DomainSuffix(v)
@@ -123,6 +144,7 @@ pub fn validate_rule(rule: &RoutingRule) -> Result<(), R3xError> {
                     rule.name
                 )));
             }
+            reject_rule_delimiter_or_control(&format!("rule '{}' matcher", rule.name), v)?;
         }
         RuleMatcher::Ip(ip) => {
             ip.trim().parse::<IpAddr>().map_err(|_| {

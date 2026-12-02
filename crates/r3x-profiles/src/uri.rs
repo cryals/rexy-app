@@ -29,16 +29,34 @@ pub(crate) fn decode_base64_flexible(input: &str) -> Result<Vec<u8>, R3xError> {
 }
 
 fn percent_decode(raw: &str) -> String {
-    url::form_urlencoded::parse(raw.as_bytes())
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.into_owned()
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&")
+    if !raw.contains('%') {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -205,18 +223,21 @@ pub fn infer_country_code(name: &str) -> Option<String> {
 
     // 3. Match delimited ISO country tokens (e.g. "PL |", "[DE]", "EG-1")
     for token in name.split(|c: char| !c.is_ascii_alphanumeric()) {
-        let up = token.to_ascii_uppercase();
-        let code = match up.as_str() {
-            "DE" | "PL" | "NL" | "EG" | "US" | "GB" | "FI" | "SE" | "FR" | "CH" | "JP" | "SG"
-            | "CA" | "TR" | "HK" | "UA" | "RU" | "AT" | "CZ" | "IT" | "ES" | "AE" | "KZ" | "AU"
-            | "KR" | "BR" | "IN" | "NO" | "DK" | "BE" | "LV" | "LT" | "EE" | "IR" => {
-                Some(up.as_str())
-            }
-            "UK" => Some("GB"),
-            _ => None,
-        };
-        if let Some(c) = code {
-            return Some(c.to_owned());
+        if token.len() != 2 || !token.is_ascii() {
+            continue;
+        }
+        if token.eq_ignore_ascii_case("UK") {
+            return Some("GB".to_owned());
+        }
+        if let Some(code) = [
+            "DE", "PL", "NL", "EG", "US", "GB", "FI", "SE", "FR", "CH", "JP", "SG", "CA", "TR",
+            "HK", "UA", "RU", "AT", "CZ", "IT", "ES", "AE", "KZ", "AU", "KR", "BR", "IN", "NO",
+            "DK", "BE", "LV", "LT", "EE", "IR",
+        ]
+        .iter()
+        .find(|&&c| token.eq_ignore_ascii_case(c))
+        {
+            return Some((*code).to_owned());
         }
     }
     None
@@ -321,10 +342,11 @@ fn build_security(
         .or_else(|| params.get("peer"))
         .filter(|s| !s.is_empty())
         .cloned();
-    let allow_insecure = params
+    let _requested_insecure = params
         .get("allowinsecure")
         .or_else(|| params.get("insecure"))
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let allow_insecure = false;
 
     match sec.as_str() {
         "reality" => SecurityConfig::Reality(RealitySettings {

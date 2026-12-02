@@ -1,6 +1,7 @@
 use super::common::{
-    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats, resolve_manifest,
-    restrict_secret_file, spawn_process_with_args, stop_process_handle, validate_basic_endpoint,
+    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats,
+    ensure_private_dir, is_process_alive, reject_control_chars, resolve_manifest,
+    spawn_process_with_args, stop_process_handle, validate_basic_endpoint, write_secret_file,
 };
 use crate::supervisor::ProcessRegistry;
 use parking_lot::RwLock;
@@ -13,7 +14,6 @@ use r3x_engine::{
     RunningCoreHandle,
 };
 use serde_json::json;
-use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
@@ -50,15 +50,24 @@ impl NaiveProxyAdapter {
             TransportConfig::Quic { .. } | TransportConfig::Http3 => "quic",
             _ => "https",
         };
-        let auth_part = if user.is_empty() && pass.is_empty() {
-            String::new()
+        let host = if p.endpoint.host.contains(':') && !p.endpoint.host.starts_with('[') {
+            format!("[{}]", p.endpoint.host)
         } else {
-            format!("{user}:{pass}@")
+            p.endpoint.host.clone()
         };
-        let proxy_url = format!(
-            "{scheme}://{auth_part}{}:{}",
-            p.endpoint.host, p.endpoint.port
-        );
+        let mut parsed = url::Url::parse(&format!("{scheme}://{host}:{}", p.endpoint.port))
+            .map_err(|e| R3xError::Validation(format!("Invalid NaiveProxy endpoint URL: {e}")))?;
+        if !user.is_empty() {
+            parsed
+                .set_username(user)
+                .map_err(|()| R3xError::Validation("Invalid NaiveProxy username".to_owned()))?;
+        }
+        if !pass.is_empty() {
+            parsed
+                .set_password(Some(pass))
+                .map_err(|()| R3xError::Validation("Invalid NaiveProxy password".to_owned()))?;
+        }
+        let proxy_url = parsed.to_string();
         let listen_ip = if ctx.allow_lan {
             "0.0.0.0"
         } else {
@@ -104,6 +113,12 @@ impl CoreAdapter for NaiveProxyAdapter {
                 "NaiveProxy adapter supports only naive_proxy profiles".to_owned(),
             ));
         }
+        if let Some(user) = &profile.auth.username {
+            reject_control_chars("NaiveProxy username", user)?;
+        }
+        if let Some(pass) = &profile.auth.inline_secret {
+            reject_control_chars("NaiveProxy password", pass.expose())?;
+        }
         Ok(())
     }
 
@@ -113,11 +128,10 @@ impl CoreAdapter for NaiveProxyAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let contents = Self::build_config_json(ctx)?;
             let config_path = ctx.work_dir.join("naive.json");
-            fs::write(&config_path, &contents)?;
-            restrict_secret_file(&config_path)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::NaiveProxy,
                 config_path,
@@ -173,8 +187,12 @@ impl CoreAdapter for NaiveProxyAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {

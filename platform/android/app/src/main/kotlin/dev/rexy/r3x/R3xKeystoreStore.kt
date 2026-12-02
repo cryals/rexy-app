@@ -14,26 +14,36 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM secret storage bridge invoked from Rust via JNI.
- * Refuses plaintext fallback if Keystore is unavailable.
+ * Synchronizes key access, caches the SecretKey handle, binds key name via GCM AAD (v2:),
+ * and supports seamless fallback reads for legacy v1 entries.
  */
 object R3xKeystoreStore {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "dev.rexy.r3x.master_key"
     private const val PREFS_NAME = "r3x_secure_vault"
     private const val GCM_TAG_BITS = 128
+    private const val V2_PREFIX = "v2:"
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
+    @Synchronized
     private fun getOrCreateMasterKey(): SecretKey {
+        cachedKey?.let { return it }
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
         ks.load(null)
         val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) {
+            cachedKey = existing
+            return existing
+        }
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
@@ -45,15 +55,19 @@ object R3xKeystoreStore {
             .setKeySize(256)
             .build()
         generator.init(spec)
-        return generator.generateKey()
+        val created = generator.generateKey()
+        cachedKey = created
+        return created
     }
 
     @JvmStatic
+    @Synchronized
     fun setSecret(key: String, value: String) {
         val ctx = checkNotNull(appContext) { "R3xKeystoreStore not initialized" }
         val secretKey = getOrCreateMasterKey()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        cipher.updateAAD(key.toByteArray(StandardCharsets.UTF_8))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
 
@@ -63,18 +77,22 @@ object R3xKeystoreStore {
             .put(ciphertext)
             .array()
 
-        val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+        val encoded = V2_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(key, encoded)
-            .apply()
+            .commit()
     }
 
     @JvmStatic
+    @Synchronized
     fun getSecret(key: String): String? {
         val ctx = checkNotNull(appContext) { "R3xKeystoreStore not initialized" }
-        val encoded = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val stored = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(key, null) ?: return null
+
+        val isV2 = stored.startsWith(V2_PREFIX)
+        val encoded = if (isV2) stored.substring(V2_PREFIX.length) else stored
         val bytes = Base64.decode(encoded, Base64.NO_WRAP)
         val buf = ByteBuffer.wrap(bytes)
         val ivLen = buf.int
@@ -86,16 +104,20 @@ object R3xKeystoreStore {
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        if (isV2) {
+            cipher.updateAAD(key.toByteArray(StandardCharsets.UTF_8))
+        }
         val plain = cipher.doFinal(ct)
         return String(plain, StandardCharsets.UTF_8)
     }
 
     @JvmStatic
+    @Synchronized
     fun deleteSecret(key: String) {
         val ctx = checkNotNull(appContext) { "R3xKeystoreStore not initialized" }
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(key)
-            .apply()
+            .commit()
     }
 }

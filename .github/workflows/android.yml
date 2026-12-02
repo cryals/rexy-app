@@ -29,17 +29,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.0
           targets: aarch64-linux-android, x86_64-linux-android
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
@@ -57,7 +57,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
 
       - name: Set up Gradle 8.13 (AGP 8.9.1 compatible)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.13"
 
@@ -78,10 +78,14 @@ jobs:
           cp target/aarch64-linux-android/release/libr3x_app_lib.so platform/android/app/src/main/jniLibs/arm64-v8a/
           python3 packaging/fetch-bundled-cores.py --platform android --out-dir platform/android/app/src/main/jniLibs/arm64-v8a
           cd platform/android
-          gradle assembleRelease
+          if [ -z "${R3X_KEYSTORE_PATH:-}" ]; then
+            gradle assembleRelease -Pr3xAllowDebugSigning=true
+          else
+            gradle assembleRelease
+          fi
 
       - name: Upload Android release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: r3x-android-arm64-apk
           path: platform/android/app/build/outputs/apk/release/*.apk

@@ -8,10 +8,11 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_schema",
-    sql: r#"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_schema",
+        sql: r#"
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
@@ -87,7 +88,13 @@ CREATE TABLE IF NOT EXISTS diagnostic_results (
     report_json TEXT NOT NULL
 );
 "#,
-}];
+    },
+    Migration {
+        version: 2,
+        name: "profiles_fav_name_index",
+        sql: "CREATE INDEX IF NOT EXISTS idx_profiles_fav_name ON profiles(favorite DESC, name ASC);",
+    },
+];
 
 pub fn apply_migrations(conn: &Connection) -> Result<(), R3xError> {
     conn.execute_batch(

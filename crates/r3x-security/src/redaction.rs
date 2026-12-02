@@ -1,5 +1,6 @@
 use r3x_domain::{DiagnosticReport, LogEntry};
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 static URI_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -7,18 +8,28 @@ static URI_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|_| unreachable!("static regex must compile"))
 });
 
+static OPAQUE_URI_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(vmess|ssr|ss)://[A-Za-z0-9+/=_-]{8,}")
+        .unwrap_or_else(|_| unreachable!("static regex must compile"))
+});
+
 static QUERY_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)([?&](?:token|key|auth|pass|password|secret|pbk|sid|shortId|obfs-password|sni_secret)=)([^&\s#]+)")
+    Regex::new(r"(?i)([?&](?:token|key|auth|pass|password|pwd|secret|pbk|sid|shortId|obfs-password|obfsPassword|sni_secret|uuid|id|psk|privateKey|publicKey)=)([^&\s#]+)")
         .unwrap_or_else(|_| unreachable!("static regex must compile"))
 });
 
 static JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)("(?:password|uuid|private[_-]?key|preshared[_-]?key|token|secret|auth|public[_-]?key|short[_-]?id|obfs-password|passphrase|authorization|credential)"\s*:\s*")([^"]*)(")"#)
+    Regex::new(r#"(?i)("(?:password|pass|uuid|id|private[_-]?key|preshared[_-]?key|pre_shared_key|psk|token|secret|auth|public[_-]?key|short[_-]?id|obfs-password|obfsPassword|passphrase|authorization|credential)"\s*:\s*")([^"]*)(")"#)
         .unwrap_or_else(|_| unreachable!("static regex must compile"))
 });
 
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^(\s*(?:PrivateKey|PresharedKey|Password|Secret|Token|Auth|Passphrase|obfs-password|Authorization)\s*[:=]\s*)(.+)$")
+    Regex::new(r"(?im)(?:^|([\s,;]))((?:PrivateKey|PresharedKey|Password|Secret|Token|Auth|Passphrase|obfs-password|Authorization)\s*[:=]\s*)([^\r\n,;]+)")
+        .unwrap_or_else(|_| unreachable!("static regex must compile"))
+});
+
+static CLI_FLAG_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(--?(?:password|token|secret|passphrase|auth)(?:=|\s+))([^\s]+)")
         .unwrap_or_else(|_| unreachable!("static regex must compile"))
 });
 
@@ -32,12 +43,58 @@ pub struct Redactor;
 impl Redactor {
     #[must_use]
     pub fn redact_str(input: &str) -> String {
-        let step1 = URI_CREDENTIAL_RE.replace_all(input, "${1}[REDACTED]@");
-        let step2 = QUERY_SECRET_RE.replace_all(&step1, "${1}[REDACTED]");
-        let step3 = JSON_SECRET_RE.replace_all(&step2, "${1}[REDACTED]${3}");
-        let step4 = KV_SECRET_RE.replace_all(&step3, "${1}[REDACTED]");
-        let step5 = BEARER_RE.replace_all(&step4, "${1} [REDACTED]");
-        step5.into_owned()
+        if input.is_empty() {
+            return String::new();
+        }
+        let mut cur: Cow<'_, str> = Cow::Borrowed(input);
+        if cur.contains("://") {
+            if cur.contains('@') {
+                cur = Cow::Owned(
+                    URI_CREDENTIAL_RE
+                        .replace_all(&cur, "${1}[REDACTED]@")
+                        .into_owned(),
+                );
+            }
+            if cur.contains("://") {
+                cur = Cow::Owned(
+                    OPAQUE_URI_RE
+                        .replace_all(&cur, "${1}://[REDACTED]")
+                        .into_owned(),
+                );
+            }
+        }
+        if cur.contains('?') || cur.contains('&') {
+            cur = Cow::Owned(
+                QUERY_SECRET_RE
+                    .replace_all(&cur, "${1}[REDACTED]")
+                    .into_owned(),
+            );
+        }
+        if cur.contains('"') {
+            cur = Cow::Owned(
+                JSON_SECRET_RE
+                    .replace_all(&cur, "${1}[REDACTED]${3}")
+                    .into_owned(),
+            );
+        }
+        if cur.contains(':') || cur.contains('=') {
+            cur = Cow::Owned(
+                KV_SECRET_RE
+                    .replace_all(&cur, "${1}${2}[REDACTED]")
+                    .into_owned(),
+            );
+        }
+        if cur.contains("--") || cur.contains(" -") {
+            cur = Cow::Owned(
+                CLI_FLAG_SECRET_RE
+                    .replace_all(&cur, "${1}[REDACTED]")
+                    .into_owned(),
+            );
+        }
+        if cur.contains(' ') {
+            cur = Cow::Owned(BEARER_RE.replace_all(&cur, "${1} [REDACTED]").into_owned());
+        }
+        cur.into_owned()
     }
 
     #[must_use]

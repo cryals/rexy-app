@@ -1,3 +1,4 @@
+use super::common::{is_process_alive, reject_control_chars, write_secret_file};
 use crate::manifests::find_manifest;
 use crate::supervisor::{
     ProcessRegistry, SupervisedProcess, probe_tcp_ready, read_process_metrics,
@@ -5,8 +6,9 @@ use crate::supervisor::{
 use chrono::Utc;
 use parking_lot::RwLock;
 use r3x_domain::{
-    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, LogEntry, Profile, ProtocolType,
-    R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus, TransportConfig,
+    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, DnsLeakProtectionMode, DnsMode,
+    LogEntry, Profile, ProtocolType, R3xError, RuleAction, RuleMatcher, SecurityConfig,
+    SupportStatus, TransportConfig,
 };
 use r3x_engine::{
     BoxFuture, CoreAdapter, CoreConfigContext, CoreHealth, CoreStats, GeneratedCoreConfig,
@@ -315,7 +317,18 @@ impl MihomoAdapter {
         Ok(m)
     }
 
-    fn build_rules(ctx: &CoreConfigContext) -> Vec<Value> {
+    fn sanitize_rule_token(raw: &str) -> Result<&str, R3xError> {
+        let trimmed = raw.trim();
+        reject_control_chars("routing rule token", trimmed)?;
+        if trimmed.contains(',') {
+            return Err(R3xError::SecurityViolation(
+                "routing rule value cannot contain ','".to_owned(),
+            ));
+        }
+        Ok(trimmed)
+    }
+
+    fn build_rules(ctx: &CoreConfigContext) -> Result<Vec<Value>, R3xError> {
         let mut out = Vec::new();
         for rule in &ctx.routing_rules {
             if !rule.enabled {
@@ -327,20 +340,163 @@ impl MihomoAdapter {
                 RuleAction::Block => "REJECT",
             };
             let entry = match &rule.matcher {
-                RuleMatcher::Domain(d) => format!("DOMAIN,{d},{target}"),
-                RuleMatcher::DomainSuffix(d) => format!("DOMAIN-SUFFIX,{d},{target}"),
-                RuleMatcher::DomainKeyword(d) => format!("DOMAIN-KEYWORD,{d},{target}"),
-                RuleMatcher::Ip(ip) => format!("IP-CIDR,{ip}/32,{target}"),
+                RuleMatcher::Domain(d) => {
+                    format!("DOMAIN,{},{target}", Self::sanitize_rule_token(d)?)
+                }
+                RuleMatcher::DomainSuffix(d) => {
+                    format!("DOMAIN-SUFFIX,{},{target}", Self::sanitize_rule_token(d)?)
+                }
+                RuleMatcher::DomainKeyword(d) => {
+                    format!("DOMAIN-KEYWORD,{},{target}", Self::sanitize_rule_token(d)?)
+                }
+                RuleMatcher::Ip(ip) => {
+                    format!("IP-CIDR,{}/32,{target}", Self::sanitize_rule_token(ip)?)
+                }
                 RuleMatcher::Cidr(c) => format!("IP-CIDR,{c},{target}"),
-                RuleMatcher::GeoIp(g) => format!("GEOIP,{g},{target}"),
-                RuleMatcher::ProcessName(p) => format!("PROCESS-NAME,{p},{target}"),
+                RuleMatcher::GeoIp(g) => {
+                    format!("GEOIP,{},{target}", Self::sanitize_rule_token(g)?)
+                }
+                RuleMatcher::ProcessName(p) => {
+                    format!("PROCESS-NAME,{},{target}", Self::sanitize_rule_token(p)?)
+                }
                 RuleMatcher::Port(p) => format!("DST-PORT,{p},{target}"),
                 _ => continue,
             };
             out.push(Value::String(entry));
         }
         out.push(Value::String("MATCH,PROXY".to_owned()));
-        out
+        Ok(out)
+    }
+
+    fn build_yaml_bundle(
+        ctx: &CoreConfigContext,
+        controller_secret: &str,
+    ) -> Result<(String, String), R3xError> {
+        let mut root = Mapping::new();
+        root.insert(
+            Value::String("mixed-port".to_owned()),
+            Value::Number(u64::from(ctx.mixed_port).into()),
+        );
+        root.insert(
+            Value::String("allow-lan".to_owned()),
+            Value::Bool(ctx.allow_lan),
+        );
+        root.insert(
+            Value::String("ipv6".to_owned()),
+            Value::Bool(ctx.ipv6_enabled),
+        );
+        root.insert(
+            Value::String("mode".to_owned()),
+            Value::String("rule".to_owned()),
+        );
+        root.insert(
+            Value::String("log-level".to_owned()),
+            Value::String("warning".to_owned()),
+        );
+
+        let controller_port = ctx.http_port.saturating_add(110);
+        let controller = format!("127.0.0.1:{controller_port}");
+        root.insert(
+            Value::String("external-controller".to_owned()),
+            Value::String(controller.clone()),
+        );
+        root.insert(
+            Value::String("secret".to_owned()),
+            Value::String(controller_secret.to_owned()),
+        );
+        let mut cors = Mapping::new();
+        cors.insert(
+            Value::String("allow-origins".to_owned()),
+            Value::Sequence(vec![Value::String("http://127.0.0.1".to_owned())]),
+        );
+        cors.insert(
+            Value::String("allow-private-network".to_owned()),
+            Value::Bool(false),
+        );
+        root.insert(
+            Value::String("external-controller-cors".to_owned()),
+            Value::Mapping(cors),
+        );
+
+        let mut tun = Mapping::new();
+        let use_tun = !cfg!(target_os = "android")
+            && ctx.tun_fd.is_none()
+            && matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed);
+        tun.insert(Value::String("enable".to_owned()), Value::Bool(use_tun));
+        tun.insert(
+            Value::String("stack".to_owned()),
+            Value::String("mixed".to_owned()),
+        );
+        tun.insert(
+            Value::String("device".to_owned()),
+            Value::String(ctx.tun_interface_name.clone()),
+        );
+        tun.insert(Value::String("auto-route".to_owned()), Value::Bool(use_tun));
+        root.insert(Value::String("tun".to_owned()), Value::Mapping(tun));
+
+        let mut dns = Mapping::new();
+        dns.insert(Value::String("enable".to_owned()), Value::Bool(true));
+        dns.insert(
+            Value::String("listen".to_owned()),
+            Value::String("127.0.0.1:1053".to_owned()),
+        );
+        let enhanced = match ctx.dns.leak_protection {
+            DnsLeakProtectionMode::FakeIp => "fake-ip",
+            _ => "redir-host",
+        };
+        dns.insert(
+            Value::String("enhanced-mode".to_owned()),
+            Value::String(enhanced.to_owned()),
+        );
+        let ns_addr = if matches!(ctx.dns.primary.mode, DnsMode::System)
+            || ctx.dns.primary.address.trim().is_empty()
+        {
+            "1.1.1.1".to_owned()
+        } else {
+            ctx.dns.primary.address.trim().to_owned()
+        };
+        dns.insert(
+            Value::String("nameserver".to_owned()),
+            Value::Sequence(vec![Value::String(ns_addr)]),
+        );
+        root.insert(Value::String("dns".to_owned()), Value::Mapping(dns));
+
+        root.insert(
+            Value::String("proxies".to_owned()),
+            Value::Sequence(vec![Value::Mapping(Self::build_proxy_map(&ctx.profile)?)]),
+        );
+
+        let mut group = Mapping::new();
+        group.insert(
+            Value::String("name".to_owned()),
+            Value::String("PROXY".to_owned()),
+        );
+        group.insert(
+            Value::String("type".to_owned()),
+            Value::String("select".to_owned()),
+        );
+        group.insert(
+            Value::String("proxies".to_owned()),
+            Value::Sequence(vec![Value::String("r3x-node".to_owned())]),
+        );
+        root.insert(
+            Value::String("proxy-groups".to_owned()),
+            Value::Sequence(vec![Value::Mapping(group)]),
+        );
+        root.insert(
+            Value::String("rules".to_owned()),
+            Value::Sequence(Self::build_rules(ctx)?),
+        );
+
+        let yaml = serde_yaml_ng::to_string(&Value::Mapping(root))
+            .map_err(|e| R3xError::Storage(format!("serialize mihomo YAML: {e}")))?;
+        Ok((yaml, controller))
+    }
+
+    /// Renders Mihomo YAML config purely in memory with redacted runtime API secret.
+    pub fn render_config_preview(ctx: &CoreConfigContext) -> Result<String, R3xError> {
+        let (yaml, _) = Self::build_yaml_bundle(ctx, "***REDACTED***")?;
+        Ok(yaml)
     }
 }
 
@@ -392,90 +548,10 @@ impl CoreAdapter for MihomoAdapter {
         ctx: &'a CoreConfigContext,
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
-            let mut root = Mapping::new();
-            root.insert(
-                Value::String("mixed-port".to_owned()),
-                Value::Number(u64::from(ctx.mixed_port).into()),
-            );
-            root.insert(
-                Value::String("allow-lan".to_owned()),
-                Value::Bool(ctx.allow_lan),
-            );
-            root.insert(
-                Value::String("ipv6".to_owned()),
-                Value::Bool(ctx.ipv6_enabled),
-            );
-            root.insert(
-                Value::String("mode".to_owned()),
-                Value::String("rule".to_owned()),
-            );
-            root.insert(
-                Value::String("log-level".to_owned()),
-                Value::String("warning".to_owned()),
-            );
-
-            let controller_port = ctx.http_port.saturating_add(110);
-            let controller = format!("127.0.0.1:{controller_port}");
-            root.insert(
-                Value::String("external-controller".to_owned()),
-                Value::String(controller.clone()),
-            );
-
-            let mut tun = Mapping::new();
-            let use_tun = !cfg!(target_os = "android")
-                && ctx.tun_fd.is_none()
-                && matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed);
-            tun.insert(Value::String("enable".to_owned()), Value::Bool(use_tun));
-            tun.insert(
-                Value::String("stack".to_owned()),
-                Value::String("mixed".to_owned()),
-            );
-            tun.insert(
-                Value::String("device".to_owned()),
-                Value::String(ctx.tun_interface_name.clone()),
-            );
-            tun.insert(Value::String("auto-route".to_owned()), Value::Bool(use_tun));
-            root.insert(Value::String("tun".to_owned()), Value::Mapping(tun));
-
-            let mut dns = Mapping::new();
-            dns.insert(Value::String("enable".to_owned()), Value::Bool(true));
-            dns.insert(
-                Value::String("nameserver".to_owned()),
-                Value::Sequence(vec![Value::String(ctx.dns.primary.address.clone())]),
-            );
-            root.insert(Value::String("dns".to_owned()), Value::Mapping(dns));
-
-            root.insert(
-                Value::String("proxies".to_owned()),
-                Value::Sequence(vec![Value::Mapping(Self::build_proxy_map(&ctx.profile)?)]),
-            );
-
-            let mut group = Mapping::new();
-            group.insert(
-                Value::String("name".to_owned()),
-                Value::String("PROXY".to_owned()),
-            );
-            group.insert(
-                Value::String("type".to_owned()),
-                Value::String("select".to_owned()),
-            );
-            group.insert(
-                Value::String("proxies".to_owned()),
-                Value::Sequence(vec![Value::String("r3x-node".to_owned())]),
-            );
-            root.insert(
-                Value::String("proxy-groups".to_owned()),
-                Value::Sequence(vec![Value::Mapping(group)]),
-            );
-            root.insert(
-                Value::String("rules".to_owned()),
-                Value::Sequence(Self::build_rules(ctx)),
-            );
-
-            let yaml = serde_yaml_ng::to_string(&Value::Mapping(root))
-                .map_err(|e| R3xError::Storage(format!("serialize mihomo YAML: {e}")))?;
+            let controller_secret = r3x_security::generate_ipc_token();
+            let (yaml, controller) = Self::build_yaml_bundle(ctx, &controller_secret)?;
             let config_path = ctx.work_dir.join("mihomo.yaml");
-            fs::write(&config_path, &yaml)?;
+            write_secret_file(&config_path, &yaml)?;
 
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Mihomo,
@@ -573,6 +649,10 @@ impl CoreAdapter for MihomoAdapter {
         })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,
@@ -592,7 +672,7 @@ impl CoreAdapter for MihomoAdapter {
             if let Some(pid) = handle.pid
                 && let Some(proc_handle) = self.processes.remove(pid)
             {
-                proc_handle.terminate()?;
+                proc_handle.terminate().await?;
             }
             Ok(())
         })

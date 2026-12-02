@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::task::JoinHandle;
 
 pub fn strip_ansi_codes(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -35,7 +36,17 @@ pub fn strip_ansi_codes(input: &str) -> String {
 
 pub struct SupervisedProcess {
     pub pid: u32,
-    child: Arc<Mutex<Child>>,
+    child: Arc<AsyncMutex<Child>>,
+    reader_tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Drop for SupervisedProcess {
+    fn drop(&mut self) {
+        let mut tasks = self.reader_tasks.lock();
+        for task in tasks.drain(..) {
+            task.abort();
+        }
+    }
 }
 
 impl SupervisedProcess {
@@ -57,6 +68,18 @@ impl SupervisedProcess {
         log_tx: mpsc::Sender<LogEntry>,
         inherit_fd: Option<i32>,
     ) -> Result<Self, R3xError> {
+        Self::spawn_with_env(core_id, binary, args, work_dir, &[], log_tx, inherit_fd)
+    }
+
+    pub fn spawn_with_env(
+        core_id: CoreId,
+        binary: &Path,
+        args: &[String],
+        work_dir: &Path,
+        env_vars: &[(&str, &str)],
+        log_tx: mpsc::Sender<LogEntry>,
+        inherit_fd: Option<i32>,
+    ) -> Result<Self, R3xError> {
         let mut cmd = Command::new(binary);
         cmd.args(args)
             .current_dir(work_dir)
@@ -64,6 +87,9 @@ impl SupervisedProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for (k, v) in env_vars {
+            cmd.env(k, v);
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -92,18 +118,19 @@ impl SupervisedProcess {
 
         let pid = child.id().unwrap_or(0);
         let source = core_id.display_name().to_owned();
+        let mut reader_tasks = Vec::with_capacity(2);
 
         if let Some(stdout) = child.stdout.take() {
             let tx = log_tx.clone();
             let src = source.clone();
-            tokio::spawn(async move {
+            reader_tasks.push(tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let clean = strip_ansi_codes(&line);
                     if clean.trim().is_empty() {
                         continue;
                     }
-                    let _ = tx
+                    if tx
                         .send(LogEntry {
                             id: 0,
                             timestamp: Utc::now(),
@@ -112,20 +139,24 @@ impl SupervisedProcess {
                             source: src.clone(),
                             message: clean,
                         })
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            });
+            }));
         }
 
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
+            reader_tasks.push(tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let clean = strip_ansi_codes(&line);
                     if clean.trim().is_empty() {
                         continue;
                     }
-                    let _ = log_tx
+                    if log_tx
                         .send(LogEntry {
                             id: 0,
                             timestamp: Utc::now(),
@@ -134,32 +165,64 @@ impl SupervisedProcess {
                             source: source.clone(),
                             message: clean,
                         })
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            });
+            }));
         }
 
         Ok(Self {
             pid,
-            child: Arc::new(Mutex::new(child)),
+            child: Arc::new(AsyncMutex::new(child)),
+            reader_tasks: Mutex::new(reader_tasks),
         })
     }
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        let mut guard = self.child.lock();
+        let Ok(mut guard) = self.child.try_lock() else {
+            return false;
+        };
         matches!(guard.try_wait(), Ok(None))
     }
 
-    pub fn terminate(&self) -> Result<(), R3xError> {
-        let mut guard = self.child.lock();
+    pub async fn terminate(&self) -> Result<(), R3xError> {
+        {
+            let mut tasks = self.reader_tasks.lock();
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        let mut guard = self.child.lock().await;
         if matches!(guard.try_wait(), Ok(Some(_))) {
             return Ok(());
         }
-        guard.start_kill().map_err(|e| R3xError::CoreProcessFailed {
-            core: format!("pid-{}", self.pid),
-            reason: format!("failed stopping core process: {e}"),
-        })
+        guard
+            .start_kill()
+            .map_err(|e| R3xError::CoreProcessFailed {
+                core: format!("pid-{}", self.pid),
+                reason: format!("failed stopping core process: {e}"),
+            })?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), guard.wait()).await;
+        Ok(())
+    }
+
+    pub fn terminate_sync_best_effort(&self) {
+        {
+            let mut tasks = self.reader_tasks.lock();
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        if let Ok(mut guard) = self.child.try_lock() {
+            if !matches!(guard.try_wait(), Ok(Some(_))) {
+                let _ = guard.start_kill();
+            }
+            let _ = guard.try_wait();
+        }
     }
 }
 
@@ -176,17 +239,20 @@ pub async fn probe_tcp_ready(addr: SocketAddr, timeout: Duration) -> bool {
 
 #[must_use]
 pub fn read_process_metrics(pid: u32) -> (Option<f32>, Option<u64>) {
+    static PROC_SYS: OnceLock<Mutex<Option<System>>> = OnceLock::new();
     if pid == 0 {
         return (None, None);
     }
-    let Ok(mut sys) = System::new() else {
+    let cell = PROC_SYS.get_or_init(|| Mutex::new(System::new().ok()));
+    let mut guard = cell.lock();
+    let Some(ref mut sys) = *guard else {
         return (None, None);
     };
     let target = Pid::from_u32(pid);
     sys.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[target]),
         true,
-        ProcessRefreshKind::everything(),
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
     );
     let logical_cpus = std::thread::available_parallelism()
         .map(|n| n.get() as f32)
@@ -214,14 +280,22 @@ impl ProcessRegistry {
     }
 
     pub fn insert(&self, proc_handle: Arc<SupervisedProcess>) {
-        self.processes.lock().insert(proc_handle.pid, proc_handle);
+        if proc_handle.pid > 0 {
+            self.processes.lock().insert(proc_handle.pid, proc_handle);
+        }
     }
 
     pub fn get(&self, pid: u32) -> Option<Arc<SupervisedProcess>> {
+        if pid == 0 {
+            return None;
+        }
         self.processes.lock().get(&pid).cloned()
     }
 
     pub fn remove(&self, pid: u32) -> Option<Arc<SupervisedProcess>> {
+        if pid == 0 {
+            return None;
+        }
         self.processes.lock().remove(&pid)
     }
 }

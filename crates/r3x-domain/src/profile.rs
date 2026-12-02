@@ -401,4 +401,25 @@ impl Profile {
             self.transport.label()
         )
     }
+
+    #[must_use]
+    pub fn redacted_summary(&self) -> Self {
+        let mut out = self.clone();
+        let has_secret = out.auth.inline_secret.is_some()
+            || out.auth.secondary_secret.is_some()
+            || out.auth.preshared_secret.is_some()
+            || out.options.raw_extra.contains_key("ovpn_raw");
+        out.auth.inline_secret = None;
+        out.auth.secondary_secret = None;
+        out.auth.preshared_secret = None;
+        if has_secret && out.auth.secret_ref.is_none() {
+            out.auth.secret_ref = Some("sealed".to_owned());
+        }
+        if out.options.raw_extra.contains_key("ovpn_raw") {
+            out.options
+                .raw_extra
+                .insert("ovpn_raw".to_owned(), "[REDACTED]".to_owned());
+        }
+        out
+    }
 }

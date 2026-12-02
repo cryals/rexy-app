@@ -330,6 +330,15 @@ export component OnboardingScreen {
                             if root.is_desktop : HorizontalLayout {
                                 vertical_stretch: 0;
                                 spacing: R3xMetrics.space_sm;
+                                FilledButton {
+                                    height: 40px;
+                                    text: R3xI18n.t("home.smart_paste_short");
+                                    icon: R3xIcons.content_copy;
+                                    clicked => {
+                                        R3xAppState.complete_onboarding();
+                                        R3xAppState.smart_paste_clicked();
+                                    }
+                                }
                                 OutlineButton {
                                     height: 40px;
                                     text: R3xI18n.t("onboarding.import_uri");
@@ -352,6 +361,15 @@ export component OnboardingScreen {
                             if !root.is_desktop : VerticalLayout {
                                 vertical_stretch: 0;
                                 spacing: R3xMetrics.space_xs;
+                                FilledButton {
+                                    height: 42px;
+                                    text: R3xI18n.t("home.smart_paste");
+                                    icon: R3xIcons.content_copy;
+                                    clicked => {
+                                        R3xAppState.complete_onboarding();
+                                        R3xAppState.smart_paste_clicked();
+                                    }
+                                }
                                 OutlineButton {
                                     height: 40px;
                                     text: R3xI18n.t("onboarding.import_uri_mobile");

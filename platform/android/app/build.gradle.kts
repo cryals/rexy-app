@@ -15,9 +15,14 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "1.2.0"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
         }
     }
 
@@ -27,8 +32,8 @@ android {
             create("release") {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("R3X_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("R3X_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("R3X_KEY_PASSWORD") ?: ""
+                keyAlias = System.getenv("R3X_KEYSTORE_ALIAS") ?: ""
+                keyPassword = System.getenv("R3X_KEYSTORE_PASSWORD") ?: ""
             }
         }
     }
@@ -37,7 +42,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val allowDebugSigning =
+                (project.findProperty("r3xAllowDebugSigning") as? String)?.toBoolean() == true
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowDebugSigning) signingConfigs.getByName("debug") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

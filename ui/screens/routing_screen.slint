@@ -15,6 +15,9 @@ import { R3xFilterChip, R3xSwitchRow, R3xTextField } from "../components/input_f
 export component RoutingScreen {
     in property <bool> is_desktop: true;
 
+    property <string> lbl_action_block: R3xI18n.t("routing.action_block");
+    property <string> lbl_action_direct: R3xI18n.t("routing.action_direct");
+
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -176,8 +179,8 @@ export component RoutingScreen {
                             alignment: center;
                             CompactTag {
                                 text: rule.action_label;
-                                tone: rule.action_label == R3xI18n.t("routing.action_block") ? StatusTone.error
-                                    : rule.action_label == R3xI18n.t("routing.action_direct") ? StatusTone.success
+                                tone: rule.action_label == root.lbl_action_block ? StatusTone.error
+                                    : rule.action_label == root.lbl_action_direct ? StatusTone.success
                                     : StatusTone.primary;
                             }
                         }

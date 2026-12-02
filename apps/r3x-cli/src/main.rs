@@ -12,12 +12,19 @@ use r3x_network::{
 };
 use r3x_profiles::{SubscriptionManager, parse_import_payload, parse_profile_uri};
 use r3x_security::Redactor;
-use r3x_storage::{AppPaths, R3xDatabase};
+use r3x_storage::{AppPaths, R3xDatabase, create_default_secret_store};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use uuid::Uuid;
+
+fn open_cli_db(paths: &AppPaths) -> Result<R3xDatabase, R3xError> {
+    R3xDatabase::open_with_secret_store(&paths.db_path, create_default_secret_store())
+        .map(|res| res.db)
+}
 
 #[derive(Parser)]
 #[command(
@@ -131,7 +138,7 @@ struct LogsArgs {
     limit: usize,
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     let cli = Cli::parse();
     if let Err(err) = execute(cli).await {
@@ -192,7 +199,7 @@ fn parse_core_id(raw: &str) -> Result<CoreId, R3xError> {
 
 fn build_baseline_diagnostics(paths: &AppPaths) -> Result<DiagnosticReport, R3xError> {
     let settings = {
-        let db = R3xDatabase::open_with_recovery(&paths.db_path)?.db;
+        let db = open_cli_db(paths)?;
         db.load_settings()?
     };
     let core_mgr = CoreManager::new(paths.cores_dir.clone(), None)
@@ -336,12 +343,12 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Connect(args) => {
-            let db = R3xDatabase::open_with_recovery(&paths.db_path)?.db;
-            let profiles = db.list_profiles()?;
+            let db = open_cli_db(&paths)?;
             let target_id = if let Some(ref query) = args.profile {
                 if let Ok(uuid) = Uuid::parse_str(query) {
                     uuid
                 } else {
+                    let profiles = db.list_profiles()?;
                     profiles
                         .iter()
                         .find(|p| p.effective_name().eq_ignore_ascii_case(query))
@@ -351,8 +358,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                         })?
                 }
             } else {
-                profiles
-                    .first()
+                db.get_first_profile()?
                     .map(|p| p.id)
                     .ok_or_else(|| R3xError::Validation("no profiles stored".to_owned()))?
             };
@@ -392,10 +398,14 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Profiles(cmd) => {
-            let db = R3xDatabase::open_with_recovery(&paths.db_path)?.db;
+            let db = open_cli_db(&paths)?;
             match cmd.sub {
                 ProfilesSub::List => {
-                    let list = db.list_profiles()?;
+                    let list: Vec<_> = db
+                        .list_profiles()?
+                        .into_iter()
+                        .map(|p| p.redacted_summary())
+                        .collect();
                     let human = list
                         .iter()
                         .map(|p| {
@@ -452,9 +462,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                         }
                         other => parse_import_payload(&bytes, other)?.profiles,
                     };
-                    for p in &parsed {
-                        db.upsert_profile(p)?;
-                    }
+                    db.upsert_profiles_batch(&parsed)?;
                     #[derive(Serialize)]
                     struct ImportedOut {
                         imported: usize,
@@ -470,10 +478,14 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Subscriptions(cmd) => {
-            let db = Arc::new(R3xDatabase::open_with_recovery(&paths.db_path)?.db);
+            let db = Arc::new(open_cli_db(&paths)?);
             match cmd.sub {
                 SubscriptionsSub::List => {
-                    let subs = db.list_subscriptions()?;
+                    let subs: Vec<_> = db
+                        .list_subscriptions()?
+                        .into_iter()
+                        .map(|s| s.redacted_summary())
+                        .collect();
                     let human = subs
                         .iter()
                         .map(|s| {
@@ -497,24 +509,37 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                 SubscriptionsSub::Add { name, url } => {
                     let mgr = SubscriptionManager::new(Arc::clone(&db))?;
                     let sub = mgr.add_remote_and_fetch(Some(name), &url).await?;
+                    let summary = sub.redacted_summary();
                     print_output(
                         cli.json,
-                        &sub,
+                        &summary,
                         &format!(
                             "Added subscription '{}' ({} servers)",
-                            sub.name, sub.server_count
+                            summary.name, summary.server_count
                         ),
                     )
                 }
                 SubscriptionsSub::Refresh { id } => {
-                    let mgr = SubscriptionManager::new(Arc::clone(&db))?;
+                    let mgr = Arc::new(SubscriptionManager::new(Arc::clone(&db))?);
                     let mut updated = Vec::new();
                     match id {
-                        Some(target) => updated.push(mgr.refresh_subscription(target).await?),
+                        Some(target) => {
+                            updated.push(mgr.refresh_subscription(target).await?.redacted_summary())
+                        }
                         None => {
-                            for sub in db.list_subscriptions()? {
-                                if sub.enabled {
-                                    updated.push(mgr.refresh_subscription(sub.id).await?);
+                            let sem = Arc::new(Semaphore::new(4));
+                            let mut set = JoinSet::new();
+                            for sub in db.list_subscriptions()?.into_iter().filter(|s| s.enabled) {
+                                let mgr_c = Arc::clone(&mgr);
+                                let sem_c = Arc::clone(&sem);
+                                set.spawn(async move {
+                                    let _permit = sem_c.acquire_owned().await;
+                                    mgr_c.refresh_subscription(sub.id).await
+                                });
+                            }
+                            while let Some(res) = set.join_next().await {
+                                if let Ok(Ok(sub)) = res {
+                                    updated.push(sub.redacted_summary());
                                 }
                             }
                         }

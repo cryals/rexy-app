@@ -1,3 +1,4 @@
+import { ListView } from "std-widgets.slint";
 import { FilledButton, MaterialText, OutlineButton, ScrollView } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
@@ -141,7 +142,7 @@ export component DiagnosticsScreen {
             }
         }
 
-        diag_scroll := ScrollView {
+        if R3xAppState.diagnostics_tab < 2 : diag_scroll := ScrollView {
             min_width: 0px;
             vertical_stretch: 1;
             horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
@@ -327,9 +328,13 @@ export component DiagnosticsScreen {
                 }
             }
         }
+            }
+        }
 
-        // Tabs 2..=5: Redacted Log Viewers
+        // Tabs 2..=5: Virtualized Redacted Log Viewers (outside ScrollView for zero nested scrollbars)
         if R3xAppState.diagnostics_tab >= 2 : VerticalLayout {
+            min_width: 0px;
+            vertical_stretch: 1;
             alignment: start;
             spacing: R3xMetrics.space_md;
 
@@ -370,6 +375,7 @@ export component DiagnosticsScreen {
             }
 
             if !root.is_desktop : VerticalLayout {
+                vertical_stretch: 0;
                 alignment: start;
                 spacing: R3xMetrics.space_sm;
 
@@ -409,28 +415,34 @@ export component DiagnosticsScreen {
                 tier: SurfaceTier.lowest;
                 outlined: true;
                 corner_radius: R3xMetrics.radius_xl;
-                content_padding: R3xMetrics.space_lg;
-                min_height: 220px;
+                content_padding: R3xMetrics.space_md;
+                vertical_stretch: 1;
+                min_height: 180px;
 
                 VerticalLayout {
-                    alignment: start;
-                    spacing: 6px;
+                    width: 100%;
+                    height: 100%;
+                    spacing: R3xMetrics.space_xs;
+
                     if R3xAppState.log_lines.length == 0 : MaterialText {
                         text: R3xI18n.t("diag.logs_empty");
                         style: R3xTypography.body_md;
                         color: R3xPalette.on_surface_variant;
                     }
-                    for row in R3xAppState.log_lines : MaterialText {
-                        text: "[" + row.timestamp + "] [" + row.level + "] " + row.source + ": " + row.message;
-                        style: R3xTypography.mono_sm;
-                        color: row.level == "Error" ? R3xPalette.error
-                            : row.level == "Warn" ? R3xPalette.warning
-                            : R3xPalette.on_surface;
-                        wrap: word_wrap;
+
+                    if R3xAppState.log_lines.length > 0 : ListView {
+                        vertical_stretch: 1;
+                        for row in R3xAppState.log_lines : MaterialText {
+                            width: parent.width;
+                            text: "[" + row.timestamp + "] [" + row.level + "] " + row.source + ": " + row.message;
+                            style: R3xTypography.mono_sm;
+                            color: row.level == "Error" ? R3xPalette.error
+                                : row.level == "Warn" ? R3xPalette.warning
+                                : R3xPalette.on_surface;
+                            wrap: word_wrap;
+                        }
                     }
                 }
-            }
-        }
             }
         }
     }

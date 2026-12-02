@@ -68,7 +68,7 @@ fn sample_profile(sub_id: Option<Uuid>, name: &str) -> Profile {
 #[test]
 fn sqlite_migrations_crud_and_custom_name_preservation() {
     let db = R3xDatabase::open_in_memory().expect("open in memory");
-    assert_eq!(db.schema_version().expect("version"), 1);
+    assert_eq!(db.schema_version().expect("version"), 2);
 
     let sub = sample_subscription();
     db.upsert_subscription(&sub).expect("upsert sub");
@@ -146,7 +146,43 @@ fn corruption_recovery_quarantines_corrupt_db_and_recreates() {
         .quarantined_corrupt_path
         .expect("should report quarantined path");
     assert!(quarantined.exists());
-    assert_eq!(outcome.db.schema_version().expect("version"), 1);
+    assert_eq!(outcome.db.schema_version().expect("version"), 2);
+}
+
+#[test]
+fn secret_store_seals_profile_secrets_and_fails_closed_when_unavailable() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sealed.db");
+    let mem = std::sync::Arc::new(MemorySecretStore::new());
+    let db = R3xDatabase::open_with_secret_store(&db_path, mem.clone())
+        .expect("open sealed")
+        .db;
+    let profile = sample_profile(None, "Sealed Node");
+    db.upsert_profile(&profile).expect("upsert sealed");
+    drop(db);
+
+    let raw_bytes = std::fs::read(&db_path).expect("read db");
+    let raw_str = String::from_utf8_lossy(&raw_bytes);
+    assert!(!raw_str.contains("secret-token"));
+    assert!(raw_str.contains("r3xenc:v1:"));
+
+    let reopened = R3xDatabase::open_with_secret_store(&db_path, mem)
+        .expect("reopen sealed")
+        .db;
+    let loaded = reopened
+        .get_profile(profile.id)
+        .expect("get")
+        .expect("present");
+    assert_eq!(
+        loaded.auth.inline_secret.as_ref().map(|s| s.expose()),
+        Some("secret-token")
+    );
+
+    let locked_db = R3xDatabase::open_in_memory_with_secret_store(std::sync::Arc::new(
+        UnavailableSecretStore::new("locked"),
+    ))
+    .expect("open locked");
+    assert!(locked_db.upsert_profile(&profile).is_err());
 }
 
 #[test]

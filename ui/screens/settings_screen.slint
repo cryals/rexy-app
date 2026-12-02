@@ -536,7 +536,7 @@ export component SettingsScreen {
                             alignment: start;
                             spacing: R3xMetrics.space_xs;
                             R3xSwitchRow { position: StackPosition.first; title: R3xI18n.t("settings.auto_reconnect_title"); subtitle: R3xI18n.t("settings.auto_reconnect_sub"); checked: R3xAppState.auto_reconnect; toggled(v) => { R3xAppState.toggle_setting("auto_reconnect", v); } }
-                            R3xSwitchRow { position: StackPosition.middle; title: R3xI18n.t("settings.allow_lan_title"); subtitle: R3xI18n.t("settings.allow_lan_sub"); checked: R3xAppState.allow_lan; toggled(v) => { R3xAppState.toggle_setting("allow_lan", v); } }
+                            R3xSwitchRow { position: StackPosition.middle; title: R3xI18n.t("settings.allow_lan_title"); subtitle: R3xAppState.allow_lan ? (R3xI18n.t("settings.allow_lan_warning")) : (R3xI18n.t("settings.allow_lan_sub")); checked: R3xAppState.allow_lan; toggled(v) => { R3xAppState.toggle_setting("allow_lan", v); } }
                             R3xSwitchRow { position: StackPosition.last; title: R3xI18n.t("settings.ipv6_title"); subtitle: R3xI18n.t("settings.ipv6_sub"); checked: R3xAppState.ipv6_enabled; toggled(v) => { R3xAppState.toggle_setting("ipv6_enabled", v); } }
                         }
                     }
@@ -560,9 +560,39 @@ export component SettingsScreen {
                         R3xSwitchRow {
                             position: StackPosition.only;
                             title: "Kill Switch Guard";
-                            subtitle: R3xI18n.t("settings.kill_switch_sub");
+                            subtitle: R3xAppState.is_android ? (R3xI18n.t("settings.kill_switch_android_sub")) : (R3xI18n.t("settings.kill_switch_sub"));
                             checked: R3xAppState.kill_switch;
                             toggled(v) => { R3xAppState.toggle_setting("kill_switch", v); }
+                        }
+
+                        if R3xAppState.is_android : VerticalLayout {
+                            spacing: R3xMetrics.space_sm;
+                            padding_top: R3xMetrics.space_xs;
+
+                            MaterialText {
+                                text: R3xI18n.t("settings.qs_widgets_title");
+                                style: R3xTypography.title_md;
+                                color: R3xPalette.on_surface;
+                            }
+                            MaterialText {
+                                text: R3xI18n.t("settings.qs_widgets_sub");
+                                style: R3xTypography.body_sm;
+                                color: R3xPalette.on_surface_variant;
+                                wrap: word_wrap;
+                            }
+                            R3xSwitchRow {
+                                position: StackPosition.only;
+                                title: R3xI18n.t("settings.qs_show_server_title");
+                                subtitle: R3xI18n.t("settings.qs_show_server_sub");
+                                checked: R3xAppState.qs_tile_show_server;
+                                toggled(v) => { R3xAppState.toggle_qs_tile_privacy(v); }
+                            }
+                            FilledButton {
+                                height: 40px;
+                                text: R3xI18n.t("settings.add_qs_tile_btn");
+                                icon: R3xIcons.add;
+                                clicked => { R3xAppState.add_qs_tile_clicked(); }
+                            }
                         }
                     }
                 }

@@ -348,6 +348,12 @@ export component R3xAppShell {
                 Rectangle {}
             }
 
+            if R3xAppState.current_nav == 2 : ServersScreen {
+                min_width: 0px;
+                vertical_stretch: 1;
+                is_desktop: root.is_desktop;
+            }
+
             if R3xAppState.current_nav == 3 : RoutingScreen {
                 min_width: 0px;
                 vertical_stretch: 1;
@@ -360,7 +366,7 @@ export component R3xAppShell {
                 is_desktop: root.is_desktop;
             }
 
-            if R3xAppState.current_nav != 3 && R3xAppState.current_nav != 5 : main_scroll := ScrollView {
+            if R3xAppState.current_nav != 2 && R3xAppState.current_nav != 3 && R3xAppState.current_nav != 5 : main_scroll := ScrollView {
                 min_width: 0px;
                 vertical_stretch: 1;
                 horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
@@ -376,7 +382,6 @@ export component R3xAppShell {
 
                     if R3xAppState.current_nav == 0 : HomeScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 1 : SubscriptionsScreen { is_desktop: root.is_desktop; }
-                    if R3xAppState.current_nav == 2 : ServersScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 4 : ConnectionsScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 6 : CoreManagerScreen { is_desktop: root.is_desktop; }
                     if R3xAppState.current_nav == 7 : SettingsScreen { is_desktop: root.is_desktop; }

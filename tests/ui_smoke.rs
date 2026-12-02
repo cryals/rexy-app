@@ -1,6 +1,10 @@
-use r3x_app_lib::{R3xAppState, R3xI18n, R3xPalette, build_window, init_services};
-use r3x_storage::AppPaths;
+use r3x_app_lib::{
+    R3xAppState, R3xI18n, R3xPalette, build_window, init_services_with_secret_store,
+    shutdown_services,
+};
+use r3x_storage::{AppPaths, MemorySecretStore};
 use slint::{ComponentHandle, Global, Model};
+use std::sync::Arc;
 use tempfile::tempdir;
 
 #[test]
@@ -9,7 +13,10 @@ fn full_expressive_ui_navigation_onboarding_import_and_persistence() {
 
     let dir = tempdir().expect("tempdir");
     let paths = AppPaths::from_root(dir.path());
-    let bootstrap = init_services(&paths).expect("init services");
+    let (bootstrap, runtime) =
+        init_services_with_secret_store(&paths, Arc::new(MemorySecretStore::new()))
+            .expect("init services");
+    let bootstrap = Arc::new(bootstrap);
     let ui = build_window(&bootstrap).expect("build main window");
 
     let state = R3xAppState::get(&ui);
@@ -146,11 +153,22 @@ fn full_expressive_ui_navigation_onboarding_import_and_persistence() {
     assert_eq!(state.get_connections_search().as_str(), "xray");
     state.invoke_connections_search_changed("".into());
 
-    // Add LAN routing presets and generate Raw Config preview
+    // Add LAN routing presets and generate Raw Config preview (purely in-memory)
     state.invoke_add_preset_rules();
     assert!(state.get_routing_rule_count() >= 3);
     state.invoke_refresh_raw_config(0);
     assert!(state.get_raw_config_preview().contains("vless"));
+    assert!(
+        !paths.cache_dir.join("preview").exists(),
+        "raw config preview must not write secret config files to disk"
+    );
+
+    // Dynamic protocol filter works cleanly
+    assert_eq!(state.get_available_protocols().row_count(), 1);
+    state.invoke_set_protocol_filter("Trojan".into());
+    assert_eq!(state.get_profiles().row_count(), 0);
+    state.invoke_set_protocol_filter("".into());
+    assert_eq!(state.get_profiles().row_count(), 1);
 
     // Verify redacted logs populated
     state.set_diagnostics_tab(4);
@@ -191,4 +209,7 @@ fn full_expressive_ui_navigation_onboarding_import_and_persistence() {
     state.set_snackbar_message("Test notice".into());
     state.invoke_dismiss_snackbar();
     assert!(state.get_snackbar_message().is_empty());
+
+    drop(ui);
+    shutdown_services(&bootstrap, runtime);
 }

@@ -1,4 +1,4 @@
-import { IconButton, MaterialText, TonalButton } from "@material";
+import { FilledButton, IconButton, LinearProgressIndicator, MaterialText, OutlineButton, TonalButton } from "@material";
 import { R3xPalette } from "../tokens/palette.slint";
 import { R3xMetrics } from "../tokens/metrics.slint";
 import { R3xTypography } from "../tokens/typography.slint";
@@ -104,12 +104,14 @@ component ServerSelectorCard inherits ExpressiveCard {
                     text: R3xAppState.server_name;
                     style: R3xTypography.title_md;
                     color: R3xPalette.on_surface;
+                    overflow: elide;
                 }
 
                 MaterialText {
                     text: R3xAppState.server_subtitle;
                     style: R3xTypography.body_sm;
                     color: R3xPalette.on_surface_variant;
+                    overflow: elide;
                 }
             }
         }
@@ -147,6 +149,39 @@ export component HomeScreen {
         alignment: start;
         spacing: root.is_desktop ? R3xMetrics.space_lg : R3xMetrics.space_md;
 
+        // Background Provisioning Progress Banner (silent, non-blocking)
+        if R3xAppState.provisioning_active : ExpressiveCard {
+            tier: SurfaceTier.low;
+            corner_radius: R3xMetrics.radius_xl;
+            content_padding: R3xMetrics.space_md;
+
+            VerticalLayout {
+                spacing: R3xMetrics.space_xs;
+                HorizontalLayout {
+                    alignment: space_between;
+                    spacing: R3xMetrics.space_sm;
+                    MaterialText {
+                        min_width: 0px;
+                        horizontal_stretch: 1;
+                        text: R3xAppState.provisioning_label != ""
+                            ? R3xAppState.provisioning_label
+                            : (R3xI18n.t("home.provisioning_default"));
+                        style: R3xTypography.body_sm;
+                        color: R3xPalette.on_surface;
+                        overflow: elide;
+                    }
+                    StatusPill {
+                        label: R3xI18n.t("cores.downloading");
+                        tone: StatusTone.primary;
+                    }
+                }
+                LinearProgressIndicator {
+                    indeterminate: R3xAppState.provisioning_progress <= 0.0;
+                    progress: R3xAppState.provisioning_progress;
+                }
+            }
+        }
+
         // Desktop top header bar
         if root.is_desktop : HorizontalLayout {
             vertical_stretch: 0;
@@ -171,6 +206,13 @@ export component HomeScreen {
                 vertical_stretch: 0;
                 spacing: R3xMetrics.space_sm;
                 alignment: end;
+
+                TonalButton {
+                    height: 40px;
+                    text: R3xI18n.t("home.smart_paste_short");
+                    icon: R3xIcons.content_copy;
+                    clicked => { R3xAppState.smart_paste_clicked(); }
+                }
 
                 TonalButton {
                     height: 40px;
@@ -246,9 +288,13 @@ export component HomeScreen {
                                     }
                                 }
                                 MaterialText {
-                                    text: R3xAppState.status_label;
+                                    text: R3xAppState.vpn_paused
+                                        ? (R3xI18n.t("status.paused"))
+                                        : R3xAppState.status_label;
                                     style: R3xTypography.title_md;
-                                    color: root.is_connected ? R3xPalette.success : R3xPalette.on_surface_variant;
+                                    color: root.is_connected ? R3xPalette.success
+                                        : R3xAppState.vpn_paused ? R3xPalette.warning
+                                        : R3xPalette.on_surface_variant;
                                     vertical_alignment: center;
                                 }
                             }
@@ -270,6 +316,16 @@ export component HomeScreen {
                             }
                         }
 
+                        if root.is_connected || R3xAppState.vpn_paused : HorizontalLayout {
+                            alignment: center;
+                            TonalButton {
+                                height: 36px;
+                                text: R3xAppState.vpn_paused ? (R3xI18n.t("diag.resume")) : (R3xI18n.t("diag.pause"));
+                                icon: R3xAppState.vpn_paused ? R3xIcons.play_arrow : R3xIcons.pause;
+                                clicked => { R3xAppState.pause_resume_clicked(); }
+                            }
+                        }
+
                         VerticalLayout {
                             spacing: R3xMetrics.space_xs;
                             MaterialText {
@@ -287,7 +343,14 @@ export component HomeScreen {
                             }
                             if !R3xAppState.has_selected_server : HorizontalLayout {
                                 alignment: center;
+                                spacing: R3xMetrics.space_sm;
                                 padding_top: R3xMetrics.space_xs;
+                                FilledButton {
+                                    height: 40px;
+                                    text: R3xI18n.t("home.smart_paste");
+                                    icon: R3xIcons.content_copy;
+                                    clicked => { R3xAppState.smart_paste_clicked(); }
+                                }
                                 TonalButton {
                                     height: 40px;
                                     text: R3xI18n.t("home.add_cta");
@@ -484,7 +547,7 @@ export component HomeScreen {
             }
         }
 
-        // Mobile vertical composition (matching Stitch mobile layouts)
+        // Mobile calm, hero-first composition inspired by Happ & INCY
         if !root.is_desktop : VerticalLayout {
             spacing: R3xMetrics.space_md;
 
@@ -504,12 +567,18 @@ export component HomeScreen {
                                 width: 18px;
                                 height: 18px;
                                 source: root.is_connected ? R3xIcons.verified_user : R3xIcons.shield;
-                                colorize: root.is_connected ? R3xPalette.success : R3xPalette.on_surface_variant;
+                                colorize: root.is_connected ? R3xPalette.success
+                                    : R3xAppState.vpn_paused ? R3xPalette.warning
+                                    : R3xPalette.on_surface_variant;
                             }
                             MaterialText {
-                                text: R3xAppState.status_label;
+                                text: R3xAppState.vpn_paused
+                                    ? (R3xI18n.t("status.paused"))
+                                    : R3xAppState.status_label;
                                 style: R3xTypography.title_sm;
-                                color: root.is_connected ? R3xPalette.success : R3xPalette.on_surface_variant;
+                                color: root.is_connected ? R3xPalette.success
+                                    : R3xAppState.vpn_paused ? R3xPalette.warning
+                                    : R3xPalette.on_surface_variant;
                             }
                         }
                         MaterialText {
@@ -528,8 +597,18 @@ export component HomeScreen {
                         }
                     }
 
+                    if root.is_connected || R3xAppState.vpn_paused : HorizontalLayout {
+                        alignment: center;
+                        TonalButton {
+                            height: 36px;
+                            text: R3xAppState.vpn_paused ? (R3xI18n.t("diag.resume")) : (R3xI18n.t("diag.pause"));
+                            icon: R3xAppState.vpn_paused ? R3xIcons.play_arrow : R3xIcons.pause;
+                            clicked => { R3xAppState.pause_resume_clicked(); }
+                        }
+                    }
+
                     VerticalLayout {
-                        spacing: 2px;
+                        spacing: 4px;
                         MaterialText {
                             text: R3xAppState.hero_title;
                             style: R3xTypography.title_md;
@@ -543,31 +622,40 @@ export component HomeScreen {
                             horizontal_alignment: center;
                             wrap: word_wrap;
                         }
-                        if !R3xAppState.has_selected_server : HorizontalLayout {
-                            alignment: center;
-                            padding_top: R3xMetrics.space_xs;
-                            TonalButton {
-                                height: 38px;
-                                text: R3xI18n.t("home.add_cta");
-                                icon: R3xIcons.add;
-                                clicked => { R3xAppState.nav_selected(1); }
-                            }
+                    }
+
+                    if !R3xAppState.has_selected_server : VerticalLayout {
+                        spacing: R3xMetrics.space_xs;
+                        padding_top: R3xMetrics.space_xs;
+                        FilledButton {
+                            height: 44px;
+                            text: R3xI18n.t("home.smart_paste");
+                            icon: R3xIcons.content_copy;
+                            clicked => { R3xAppState.smart_paste_clicked(); }
+                        }
+                        OutlineButton {
+                            height: 40px;
+                            text: R3xI18n.t("home.add_cta");
+                            icon: R3xIcons.add;
+                            clicked => { R3xAppState.open_modal("import_uri"); }
                         }
                     }
                 }
             }
 
-            ServerSelectorCard {
+            if R3xAppState.has_selected_server : ServerSelectorCard {
                 clicked => { R3xAppState.open_server_selector(); }
             }
 
-            ConnectedSegmentedGroup {
+            // Show quick mode toggle only on desktop or when user enabled Advanced interface mode
+            if R3xAppState.has_selected_server && (!R3xAppState.is_android || R3xAppState.interface_advanced) : ConnectedSegmentedGroup {
                 items: R3xAppState.connection_modes;
                 current_index <=> R3xAppState.connection_mode_index;
                 selected(idx, id) => { R3xAppState.mode_selected(idx, id); }
             }
 
-            HorizontalLayout {
+            // Show live speed tiles when connected or in Advanced mode
+            if R3xAppState.has_selected_server && (root.is_connected || R3xAppState.interface_advanced) : HorizontalLayout {
                 spacing: R3xMetrics.space_md;
                 MetricTile {
                     horizontal_stretch: 1;
@@ -589,7 +677,7 @@ export component HomeScreen {
                 }
             }
 
-            ExpressiveCard {
+            if R3xAppState.has_selected_server : ExpressiveCard {
                 corner_radius: R3xMetrics.radius_xl;
                 content_padding: R3xMetrics.space_lg;
 
@@ -600,16 +688,25 @@ export component HomeScreen {
                         MaterialText { text: R3xAppState.quality_value; style: R3xTypography.title_md; color: R3xPalette.on_surface; }
                         MaterialText { text: R3xAppState.quality_detail; style: R3xTypography.body_sm; color: R3xPalette.on_surface_variant; }
                     }
-                    TonalButton {
-                        height: 40px;
-                        text: R3xI18n.t("home.test_short");
-                        icon: R3xIcons.signal_cellular_alt;
-                        clicked => { R3xAppState.test_latency_clicked(); }
+                    HorizontalLayout {
+                        spacing: R3xMetrics.space_xs;
+                        TonalButton {
+                            height: 40px;
+                            text: R3xI18n.t("home.smart_paste_short");
+                            icon: R3xIcons.content_copy;
+                            clicked => { R3xAppState.smart_paste_clicked(); }
+                        }
+                        TonalButton {
+                            height: 40px;
+                            text: R3xI18n.t("home.test_short");
+                            icon: R3xIcons.signal_cellular_alt;
+                            clicked => { R3xAppState.test_latency_clicked(); }
+                        }
                     }
                 }
             }
 
-            HorizontalLayout {
+            if R3xAppState.has_selected_server : HorizontalLayout {
                 spacing: R3xMetrics.space_md;
                 ExpressiveCard {
                     horizontal_stretch: 1;

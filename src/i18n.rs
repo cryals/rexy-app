@@ -1,7 +1,9 @@
 use parking_lot::RwLock;
 use r3x_domain::Language;
+use slint::SharedString;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::warn;
 
 pub const EN_JSON: &str = include_str!("../resources/i18n/en.json");
@@ -18,39 +20,52 @@ const BUILTIN_BUNDLES: &[(&str, &str)] = &[
     ("kk", KK_JSON),
 ];
 
+type TranslationMap = Arc<HashMap<String, SharedString>>;
+
 struct ActiveLocaleState {
+    initialized: bool,
     requested: Language,
     active_code: String,
-    active_map: HashMap<String, String>,
-    custom_overlay: HashMap<String, String>,
+    active_map: TranslationMap,
+    custom_overlay: TranslationMap,
 }
 
-/// Key-based runtime localization manager with built-in translations,
+fn parse_bundle_map(code: &str, raw_json: &str) -> TranslationMap {
+    let raw: HashMap<String, String> = serde_json::from_str(raw_json)
+        .unwrap_or_else(|err| panic!("invalid built-in locale bundle {code}.json: {err}"));
+    let converted: HashMap<String, SharedString> = raw
+        .into_iter()
+        .map(|(k, v)| (k, SharedString::from(v)))
+        .collect();
+    Arc::new(converted)
+}
+
+/// Key-based runtime localization manager with lazy built-in translations,
 /// system locale auto-detection, English fallback, and user overlay JSON files
 /// loaded from `<data_dir>/locales/<code>.json`.
 pub struct I18nManager {
     locales_dir: PathBuf,
-    builtin: HashMap<&'static str, HashMap<String, String>>,
+    en_map: TranslationMap,
+    builtin_cache: RwLock<HashMap<&'static str, TranslationMap>>,
     state: RwLock<ActiveLocaleState>,
 }
 
 impl I18nManager {
     pub fn new(locales_dir: &Path, initial: &Language) -> Self {
-        let mut builtin = HashMap::with_capacity(BUILTIN_BUNDLES.len());
-        for (code, raw_json) in BUILTIN_BUNDLES {
-            let map: HashMap<String, String> = serde_json::from_str(raw_json)
-                .unwrap_or_else(|err| panic!("invalid built-in locale bundle {code}.json: {err}"));
-            builtin.insert(*code, map);
-        }
+        let en_map = parse_bundle_map("en", EN_JSON);
+        let mut cache = HashMap::new();
+        cache.insert("en", Arc::clone(&en_map));
 
         let manager = Self {
             locales_dir: locales_dir.to_path_buf(),
-            builtin,
+            en_map: Arc::clone(&en_map),
+            builtin_cache: RwLock::new(cache),
             state: RwLock::new(ActiveLocaleState {
+                initialized: false,
                 requested: Language::En,
                 active_code: "en".to_string(),
-                active_map: HashMap::new(),
-                custom_overlay: HashMap::new(),
+                active_map: en_map,
+                custom_overlay: Arc::new(HashMap::new()),
             }),
         };
         let _ = manager.set_language(initial);
@@ -73,31 +88,64 @@ impl I18nManager {
         self.state.read().active_code.clone()
     }
 
-    pub fn set_language(&self, language: &Language) -> String {
+    fn get_or_parse_builtin(&self, code: &str) -> Option<TranslationMap> {
+        if let Some(cached) = self.builtin_cache.read().get(code) {
+            return Some(Arc::clone(cached));
+        }
+        let (static_code, raw_json) = BUILTIN_BUNDLES.iter().find(|(c, _)| *c == code).copied()?;
+        let parsed = parse_bundle_map(static_code, raw_json);
+        let mut cache = self.builtin_cache.write();
+        let entry = cache
+            .entry(static_code)
+            .or_insert_with(|| Arc::clone(&parsed));
+        Some(Arc::clone(entry))
+    }
+
+    /// Switches active locale. Returns `(active_code, changed)` so callers can skip
+    /// redundant UI invalidation when both requested language and resolved code match.
+    pub fn set_language(&self, language: &Language) -> (String, bool) {
         let active_code = self.resolve_language_code(language);
         let primary = active_code
             .split('-')
             .next()
             .unwrap_or(active_code.as_str());
 
-        let active_map = self
-            .builtin
-            .get(active_code.as_str())
-            .or_else(|| self.builtin.get(primary))
-            .cloned()
-            .unwrap_or_default();
+        let has_overlay_file = self.overlay_file_exists(primary)
+            || (primary != active_code && self.overlay_file_exists(&active_code));
 
-        let custom_overlay = self.load_overlay(&active_code, primary);
+        {
+            let guard = self.state.read();
+            if guard.initialized
+                && !has_overlay_file
+                && guard.requested == *language
+                && guard.active_code == active_code
+                && guard.custom_overlay.is_empty()
+            {
+                return (active_code, false);
+            }
+        }
+
+        let active_map = self
+            .get_or_parse_builtin(&active_code)
+            .or_else(|| self.get_or_parse_builtin(primary))
+            .unwrap_or_else(|| Arc::clone(&self.en_map));
+
+        let custom_overlay = Arc::new(self.load_overlay(&active_code, primary));
 
         let mut guard = self.state.write();
+        let changed = !guard.initialized
+            || guard.active_code != active_code
+            || *guard.custom_overlay != *custom_overlay;
+        guard.initialized = true;
         guard.requested = language.clone();
         guard.active_code = active_code.clone();
         guard.active_map = active_map;
         guard.custom_overlay = custom_overlay;
-        active_code
+        (active_code, changed)
     }
 
-    pub fn t(&self, key: &str) -> String {
+    /// Zero-copy (`SharedString` refcount clone) lookup for Slint UI bindings.
+    pub fn t_shared(&self, key: &str) -> SharedString {
         let guard = self.state.read();
         if let Some(val) = guard.custom_overlay.get(key) {
             return val.clone();
@@ -105,18 +153,23 @@ impl I18nManager {
         if let Some(val) = guard.active_map.get(key) {
             return val.clone();
         }
-        if let Some(val) = self.builtin.get("en").and_then(|en| en.get(key)) {
+        drop(guard);
+        if let Some(val) = self.en_map.get(key) {
             return val.clone();
         }
-        key.to_string()
+        SharedString::from(key)
+    }
+
+    pub fn t(&self, key: &str) -> String {
+        self.t_shared(key).to_string()
     }
 
     pub fn tf(&self, key: &str, args: &[(&str, &str)]) -> String {
-        let template = self.t(key);
-        if args.is_empty() || !template.contains('{') {
-            return template;
+        let template = self.t_shared(key);
+        if args.is_empty() || !template.as_str().contains('{') {
+            return template.to_string();
         }
-        format_template(&template, args)
+        format_template(template.as_str(), args)
     }
 
     fn resolve_language_code(&self, language: &Language) -> String {
@@ -134,7 +187,13 @@ impl I18nManager {
         }
     }
 
-    fn load_overlay(&self, active_code: &str, primary: &str) -> HashMap<String, String> {
+    fn overlay_file_exists(&self, code: &str) -> bool {
+        sanitize_locale_code(code)
+            .map(|safe| self.locales_dir.join(format!("{safe}.json")).is_file())
+            .unwrap_or(false)
+    }
+
+    fn load_overlay(&self, active_code: &str, primary: &str) -> HashMap<String, SharedString> {
         let mut merged = HashMap::new();
         if primary != active_code {
             self.merge_overlay_file(primary, &mut merged);
@@ -143,7 +202,7 @@ impl I18nManager {
         merged
     }
 
-    fn merge_overlay_file(&self, code: &str, target: &mut HashMap<String, String>) {
+    fn merge_overlay_file(&self, code: &str, target: &mut HashMap<String, SharedString>) {
         let Some(safe_code) = sanitize_locale_code(code) else {
             return;
         };
@@ -155,7 +214,7 @@ impl I18nManager {
             Ok(raw) => match serde_json::from_str::<HashMap<String, String>>(&raw) {
                 Ok(parsed) => {
                     for (k, v) in parsed {
-                        target.insert(k, v);
+                        target.insert(k, SharedString::from(v));
                     }
                 }
                 Err(err) => {
@@ -393,7 +452,7 @@ mod tests {
                 "legacy hardcoded is_ru/language_index found in {}",
                 file.display()
             );
-            for marker in ["i18n.t(", "i18n.tf("] {
+            for marker in ["i18n.t(", "i18n.tf(", "i18n.t_shared("] {
                 for key in extract_call_keys(&src, marker) {
                     assert!(
                         en.contains_key(&key),
@@ -434,7 +493,8 @@ mod tests {
         assert_eq!(i18n.t("nav.home"), "Головна");
         assert_eq!(i18n.t("unknown.key.sample"), "unknown.key.sample");
 
-        i18n.set_language(&Language::Ru);
+        assert_eq!(i18n.set_language(&Language::Uk), ("uk".to_string(), false));
+        assert_eq!(i18n.set_language(&Language::Ru), ("ru".to_string(), true));
         assert_eq!(i18n.t("nav.home"), "Мой дом");
         assert_eq!(i18n.t("nav.servers"), "Серверы");
 

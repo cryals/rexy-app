@@ -1,6 +1,7 @@
 use super::common::{
-    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats, resolve_manifest,
-    restrict_secret_file, spawn_process_with_args, stop_process_handle, validate_basic_endpoint,
+    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats,
+    ensure_private_dir, is_process_alive, reject_control_chars, resolve_manifest,
+    spawn_process_with_args, stop_process_handle, validate_basic_endpoint, write_secret_file,
 };
 use crate::supervisor::ProcessRegistry;
 use parking_lot::RwLock;
@@ -12,7 +13,6 @@ use r3x_engine::{
     BoxFuture, CoreAdapter, CoreConfigContext, CoreHealth, CoreStats, GeneratedCoreConfig,
     RunningCoreHandle,
 };
-use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
@@ -62,18 +62,47 @@ impl WireGuardFamilyAdapter {
                 profile.effective_name()
             )));
         }
-        if profile
+        reject_control_chars("WireGuard PrivateKey", priv_key)?;
+        let peer_pub = profile
             .auth
             .public_key
             .as_deref()
             .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-        {
+            .unwrap_or("");
+        if peer_pub.is_empty() {
             return Err(R3xError::Validation(format!(
                 "{label} profile '{}' missing peer PublicKey",
                 profile.effective_name()
             )));
+        }
+        reject_control_chars("WireGuard PublicKey", peer_pub)?;
+        if let Some(ref psk) = profile.auth.preshared_secret {
+            reject_control_chars("WireGuard PresharedKey", psk.expose())?;
+        }
+        for addr in &profile.endpoint.local_addresses {
+            reject_control_chars("WireGuard local address", addr)?;
+        }
+        for dns in &profile.endpoint.dns_servers {
+            reject_control_chars("WireGuard DNS", dns)?;
+        }
+        if let Some(dns) = profile.options.raw_extra.get("dns") {
+            reject_control_chars("WireGuard raw DNS", dns)?;
+        }
+        if let Some(allowed) = profile.options.raw_extra.get("allowed_ips") {
+            reject_control_chars("WireGuard AllowedIPs", allowed)?;
+        }
+        if let SecurityConfig::AmneziaWg(awg) = &profile.security {
+            for junk in &awg.special_junk {
+                reject_control_chars("AmneziaWG junk parameter", junk)?;
+            }
+        }
+        for key in [
+            "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3",
+            "I4", "I5",
+        ] {
+            if let Some(val) = profile.options.raw_extra.get(key) {
+                reject_control_chars("AmneziaWG parameter", val)?;
+            }
         }
         Ok(())
     }
@@ -214,7 +243,7 @@ impl CoreAdapter for WireGuardFamilyAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let contents = Self::render_ini(ctx);
             let filename = if self.id == CoreId::AmneziaWg {
                 "amneziawg.conf"
@@ -222,8 +251,7 @@ impl CoreAdapter for WireGuardFamilyAdapter {
                 "wireguard.conf"
             };
             let config_path = ctx.work_dir.join(filename);
-            fs::write(&config_path, &contents)?;
-            restrict_secret_file(&config_path)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: self.id,
                 config_path,
@@ -291,8 +319,12 @@ impl CoreAdapter for WireGuardFamilyAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {

@@ -5,6 +5,8 @@ use r3x_domain::{
     TimeRange, TrafficSample, TransportConfig,
 };
 use rustls::pki_types::ServerName;
+use std::fmt::Write as _;
+use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -101,7 +103,7 @@ impl TelemetryHub {
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&pids),
                 true,
-                ProcessRefreshKind::everything(),
+                ProcessRefreshKind::nothing().with_cpu().with_memory(),
             );
             #[cfg(target_os = "android")]
             let (u_cpu, c_cpu) = {
@@ -287,9 +289,46 @@ pub fn parse_ping_rtt_ms(output: &str) -> Option<u32> {
     None
 }
 
+fn explicit_ping_binary() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            let candidate = std::path::PathBuf::from(root)
+                .join("System32")
+                .join("PING.EXE");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        std::path::PathBuf::from(r"C:\Windows\System32\PING.EXE")
+    }
+    #[cfg(target_os = "android")]
+    {
+        for p in ["/system/bin/ping", "/system/bin/ping6"] {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() {
+                return pb;
+            }
+        }
+        std::path::PathBuf::from("/system/bin/ping")
+    }
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        for p in ["/bin/ping", "/usr/bin/ping"] {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() {
+                return pb;
+            }
+        }
+        std::path::PathBuf::from("/usr/bin/ping")
+    }
+}
+
 pub async fn measure_icmp_latency(host: &str, timeout: Duration) -> Result<u32, R3xError> {
     let clean_host = validate_ping_host(host)?;
-    let mut cmd = Command::new("ping");
+    let ping_bin = explicit_ping_binary();
+    let mut cmd = Command::new(&ping_bin);
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -353,9 +392,10 @@ async fn measure_tls_reachability(
         .map_err(|_| R3xError::Validation("invalid TLS server name".to_owned()))?;
 
     let connector = shared_probe_tls_connector();
-    let remaining = timeout
-        .saturating_sub(start.elapsed())
-        .max(Duration::from_millis(800));
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err(R3xError::Timeout(timeout.as_millis() as u64));
+    }
     match tokio::time::timeout(remaining, connector.connect(server_name, tcp)).await {
         Ok(Ok(_)) => Ok((start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32).max(1)),
         Ok(Err(e)) => {
@@ -426,6 +466,30 @@ pub async fn measure_profile_latency(
     }
 }
 
+const MAX_SVG_POINTS: usize = 240;
+
+fn append_area_suffix(line: &str, width: f32, height: f32) -> String {
+    if line.is_empty() {
+        return String::new();
+    }
+    let mut area = String::with_capacity(line.len() + 36);
+    area.push_str(line);
+    let _ = write!(area, " L {width:.2} {height:.2} L 0.00 {height:.2} Z");
+    area
+}
+
+#[must_use]
+pub fn build_line_and_area_paths(
+    values: &[f64],
+    width: f32,
+    height: f32,
+    max_y: Option<f64>,
+) -> (String, String) {
+    let line = build_line_path(values, width, height, max_y);
+    let area = append_area_suffix(&line, width, height);
+    (line, area)
+}
+
 #[must_use]
 pub fn build_line_path(values: &[f64], width: f32, height: f32, max_y: Option<f64>) -> String {
     if values.len() < 2
@@ -437,10 +501,31 @@ pub fn build_line_path(values: &[f64], width: f32, height: f32, max_y: Option<f6
         return String::new();
     }
 
+    let sampled_buf: Vec<f64>;
+    let points: &[f64] = if values.len() > MAX_SVG_POINTS {
+        let step = values.len() as f64 / MAX_SVG_POINTS as f64;
+        sampled_buf = (0..MAX_SVG_POINTS)
+            .map(|bucket| {
+                let start = ((bucket as f64) * step) as usize;
+                let end = ((((bucket + 1) as f64) * step).ceil() as usize)
+                    .min(values.len())
+                    .max(start + 1);
+                values[start..end]
+                    .iter()
+                    .copied()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .fold(0.0_f64, f64::max)
+            })
+            .collect();
+        &sampled_buf
+    } else {
+        values
+    };
+
     let computed_max = max_y
         .filter(|m| m.is_finite() && *m > 0.0)
         .unwrap_or_else(|| {
-            values
+            points
                 .iter()
                 .copied()
                 .filter(|v| v.is_finite() && *v >= 0.0)
@@ -449,10 +534,10 @@ pub fn build_line_path(values: &[f64], width: f32, height: f32, max_y: Option<f6
 
     let pad_y = 6.0_f32;
     let usable_h = (height - pad_y * 2.0).max(1.0);
-    let step_x = width / ((values.len() - 1) as f32);
+    let step_x = width / ((points.len() - 1) as f32);
 
-    let mut out = String::new();
-    for (idx, &raw_val) in values.iter().enumerate() {
+    let mut out = String::with_capacity(points.len() * 18);
+    for (idx, &raw_val) in points.iter().enumerate() {
         let clamped = if raw_val.is_finite() && raw_val >= 0.0 {
             raw_val.min(computed_max)
         } else {
@@ -462,9 +547,9 @@ pub fn build_line_path(values: &[f64], width: f32, height: f32, max_y: Option<f6
         let x = ((idx as f32) * step_x).clamp(0.0, width);
         let y = (height - pad_y - norm * usable_h).clamp(pad_y, height - pad_y);
         if idx == 0 {
-            out.push_str(&format!("M {x:.2} {y:.2}"));
+            let _ = write!(out, "M {x:.2} {y:.2}");
         } else {
-            out.push_str(&format!(" L {x:.2} {y:.2}"));
+            let _ = write!(out, " L {x:.2} {y:.2}");
         }
     }
     out
@@ -473,10 +558,7 @@ pub fn build_line_path(values: &[f64], width: f32, height: f32, max_y: Option<f6
 #[must_use]
 pub fn build_area_path(values: &[f64], width: f32, height: f32, max_y: Option<f64>) -> String {
     let line = build_line_path(values, width, height, max_y);
-    if line.is_empty() {
-        return String::new();
-    }
-    format!("{line} L {width:.2} {height:.2} L 0.00 {height:.2} Z")
+    append_area_suffix(&line, width, height)
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]

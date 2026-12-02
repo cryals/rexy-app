@@ -1,6 +1,7 @@
 use super::common::{
-    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats, resolve_manifest,
-    spawn_process_with_args, stop_process_handle, validate_basic_endpoint,
+    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats,
+    ensure_private_dir, is_process_alive, resolve_manifest, spawn_process_with_args,
+    stop_process_handle, validate_basic_endpoint, write_secret_file,
 };
 use crate::supervisor::ProcessRegistry;
 use parking_lot::RwLock;
@@ -13,7 +14,6 @@ use r3x_engine::{
     RunningCoreHandle,
 };
 use serde_yaml_ng::{Mapping, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
@@ -178,10 +178,10 @@ impl CoreAdapter for Hysteria2Adapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let contents = Self::build_yaml(ctx)?;
             let config_path = ctx.work_dir.join("hysteria2.yaml");
-            fs::write(&config_path, &contents)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Hysteria2,
                 config_path,
@@ -235,6 +235,10 @@ impl CoreAdapter for Hysteria2Adapter {
         })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,
@@ -243,7 +247,7 @@ impl CoreAdapter for Hysteria2Adapter {
     }
 
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {

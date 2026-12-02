@@ -5,7 +5,9 @@ use r3x_domain::{
     ProfileSource, ProtocolConfig, ProtocolType, R3xError, RedactedSecret, SecurityConfig,
     TlsSettings, TransportConfig,
 };
-use r3x_security::{MAX_PROFILES_PER_SUBSCRIPTION, validate_subscription_size};
+use r3x_security::{
+    MAX_PROFILES_PER_SUBSCRIPTION, validate_strict_hostname_or_ip, validate_subscription_size,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -120,19 +122,54 @@ fn parse_uri_lines(
     Ok((format, out, skipped))
 }
 
+fn sanitize_untrusted_r3x_json_profile(
+    mut p: Profile,
+    source: &ProfileSource,
+) -> Result<Profile, R3xError> {
+    validate_strict_hostname_or_ip(&p.endpoint.host)?;
+    p.id = Uuid::new_v4();
+    p.source = source.clone();
+    p.core_preference = CorePreference::Auto;
+    if let SecurityConfig::Tls(ref mut tls) = p.security {
+        tls.allow_insecure = false;
+    }
+    if p.country_code.is_none() {
+        p.country_code = infer_country_code(p.effective_name());
+    }
+    let filtered: BTreeMap<String, String> = p
+        .options
+        .raw_extra
+        .into_iter()
+        .filter(|(k, v)| {
+            matches!(
+                k.as_str(),
+                "Jc" | "Jmin"
+                    | "Jmax"
+                    | "S1"
+                    | "S2"
+                    | "H1"
+                    | "H2"
+                    | "H3"
+                    | "H4"
+                    | "I1"
+                    | "I2"
+                    | "I3"
+                    | "I4"
+                    | "I5"
+            ) && v.len() <= 128
+                && !v.chars().any(char::is_control)
+        })
+        .collect();
+    p.options.raw_extra = filtered;
+    Ok(p)
+}
+
 fn parse_json_payload(
     text: &str,
     source: &ProfileSource,
 ) -> Result<(ImportFormat, Vec<Profile>, usize), R3xError> {
     let val: Value = serde_json::from_str(text)
         .map_err(|e| R3xError::Validation(format!("invalid JSON configuration: {e}")))?;
-
-    if let Ok(profiles) = serde_json::from_value::<Vec<Profile>>(val.clone()) {
-        return Ok((ImportFormat::R3xJson, profiles, 0));
-    }
-    if let Ok(single) = serde_json::from_value::<Profile>(val.clone()) {
-        return Ok((ImportFormat::R3xJson, vec![single], 0));
-    }
 
     if let Some(outbounds) = val.get("outbounds").and_then(Value::as_array) {
         let is_sing_box = outbounds.iter().any(|o| o.get("server").is_some());
@@ -180,8 +217,27 @@ fn parse_json_payload(
         return Ok((fmt, profiles, skipped));
     }
 
+    if val.is_array() {
+        let profiles = serde_json::from_value::<Vec<Profile>>(val)
+            .map_err(|e| R3xError::Validation(format!("invalid R3X profile array JSON: {e}")))?;
+        let mut sanitized = Vec::with_capacity(profiles.len());
+        let mut skipped = 0usize;
+        for p in profiles {
+            match sanitize_untrusted_r3x_json_profile(p, source) {
+                Ok(clean) => sanitized.push(clean),
+                Err(_) => skipped = skipped.saturating_add(1),
+            }
+        }
+        return Ok((ImportFormat::R3xJson, sanitized, skipped));
+    }
+
+    if let Ok(single) = serde_json::from_value::<Profile>(val) {
+        let clean = sanitize_untrusted_r3x_json_profile(single, source)?;
+        return Ok((ImportFormat::R3xJson, vec![clean], 0));
+    }
+
     Err(R3xError::Validation(
-        "JSON object does not match sing-box, Xray, or R3X schema".to_owned(),
+        "JSON configuration must contain 'outbounds' or R3X profile objects".to_owned(),
     ))
 }
 
@@ -341,10 +397,38 @@ fn parse_xray_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile> {
     })
 }
 
+fn has_yaml_alias_expansion(text: &str) -> bool {
+    let mut anchors = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        let has_alias_token = trimmed
+            .split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '{' | '}' | ',' | ':'))
+            .any(|tok| {
+                let is_anchor = tok.starts_with('&') && tok.len() > 1;
+                if is_anchor {
+                    anchors = anchors.saturating_add(1);
+                }
+                tok.starts_with('*') && tok.len() > 1
+            });
+        if has_alias_token || anchors > 16 {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_clash_yaml(
     text: &str,
     source: &ProfileSource,
 ) -> Result<(ImportFormat, Vec<Profile>, usize), R3xError> {
+    if has_yaml_alias_expansion(text) {
+        return Err(R3xError::SecurityViolation(
+            "YAML anchors and alias expansion are disabled for untrusted imports".to_owned(),
+        ));
+    }
     let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)
         .map_err(|e| R3xError::Validation(format!("invalid Clash/Mihomo YAML: {e}")))?;
     let proxies = doc
@@ -425,10 +509,7 @@ fn parse_clash_yaml(
                     .get("client-fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
-                allow_insecure: item
-                    .get("skip-cert-verify")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
+                allow_insecure: false,
                 ech_config: None,
             })
         } else {

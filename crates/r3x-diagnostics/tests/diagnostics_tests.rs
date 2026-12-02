@@ -223,4 +223,27 @@ async fn telemetry_hub_pause_sysinfo_latency_and_svg_paths() {
     assert!(line.contains(" L "));
     let area = build_area_path(&[0.0, 50.0, 100.0], 600.0, 180.0, Some(100.0));
     assert!(area.ends_with(" Z"));
+
+    // Reject comma injection in Mihomo routing rules & sanitize SNI in Doctor
+    let comma_rule = RoutingRule {
+        id: Uuid::new_v4(),
+        name: "Inject".to_owned(),
+        enabled: true,
+        priority: 1,
+        group: "Test".to_owned(),
+        matcher: RuleMatcher::Domain("bad.invalid,DIRECT".to_owned()),
+        action: RuleAction::Block,
+    };
+    assert!(validate_rule(&comma_rule).is_err());
+
+    let oversized = "[".repeat(5 * 1024 * 1024);
+    let mgr = RoutingManager::new(Arc::new(R3xDatabase::open_in_memory().expect("db")));
+    assert!(mgr.import_rules_json(&oversized).is_err());
+
+    // Downsampled SVG > 240 points produces compact output
+    let large_vals: Vec<f64> = (0..1000).map(|i| (i % 100) as f64).collect();
+    let (line_lg, area_lg) =
+        r3x_diagnostics::build_line_and_area_paths(&large_vals, 600.0, 180.0, None);
+    assert!(line_lg.matches(" L ").count() <= 240);
+    assert!(area_lg.ends_with(" Z"));
 }

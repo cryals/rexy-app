@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">R3X</string>
+    <string name="vpn_channel_name">VPN-туннель R3X</string>
+    <string name="vpn_channel_description">Статус подключения, скорости и быстрые действия пока активен R3X</string>
+    <string name="provisioning_channel_name">Фоновая загрузка R3X</string>
+    <string name="provisioning_channel_description">Прогресс фоновой загрузки баз маршрутизации GeoIP и GeoSite</string>
+    <string name="vpn_notification_active">Защита R3X активна</string>
+    <string name="vpn_notification_paused">На паузе</string>
+    <string name="vpn_notification_paused_sub">Нажмите «Продолжить» для подключения</string>
+    <string name="vpn_sub_connected">Подключено · %1$s</string>
+    <string name="vpn_action_pause">Пауза</string>
+    <string name="vpn_action_resume">Продолжить</string>
+    <string name="vpn_action_disconnect">Отключить</string>
+    <string name="qs_tile_label">R3X VPN</string>
+    <string name="qs_state_connected">Подключено</string>
+    <string name="qs_state_connecting">Подключение…</string>
+    <string name="qs_state_paused">Пауза</string>
+    <string name="qs_state_disconnected">Отключено</string>
+    <string name="widget_mini_description">Компактный переключатель R3X (1x1)</string>
+    <string name="widget_card_description">Карточка статуса и переключения R3X Material 3 (2x2)</string>
+    <string name="widget_tap_connect">Нажмите для подключения</string>
+    <string name="widget_btn_connect">Включить</string>
+    <string name="widget_btn_disconnect">Откл.</string>
+    <string name="widget_btn_connecting">Ждём…</string>
+</resources>

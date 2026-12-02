@@ -13,6 +13,13 @@ import { EmptyStateView } from "../components/empty_error_state.slint";
 export component SubscriptionsScreen {
     in property <bool> is_desktop: true;
 
+    property <string> lbl_used_prefix: R3xI18n.t("subs.used_prefix");
+    property <string> lbl_unlimited_suffix: R3xI18n.t("subs.unlimited_suffix");
+    property <string> lbl_servers_count_prefix: R3xI18n.t("subs.servers_count_prefix");
+    property <string> lbl_refresh: R3xI18n.t("common.refresh");
+    property <string> lbl_nodes: R3xI18n.t("subs.nodes");
+    property <string> lbl_delete: R3xI18n.t("common.delete");
+
     VerticalLayout {
         alignment: start;
         spacing: R3xMetrics.space_lg;
@@ -221,7 +228,7 @@ export component SubscriptionsScreen {
                         vertical_stretch: 0;
                         alignment: space_between;
                         MaterialText {
-                            text: R3xI18n.t("subs.used_prefix") + sub.used_text + R3xI18n.t("subs.unlimited_suffix");
+                            text: root.lbl_used_prefix + sub.used_text + root.lbl_unlimited_suffix;
                             style: R3xTypography.body_md;
                             color: R3xPalette.on_surface_variant;
                         }
@@ -258,7 +265,7 @@ export component SubscriptionsScreen {
                         vertical_stretch: 0;
                         alignment: space_between;
                         MaterialText {
-                            text: (R3xI18n.t("subs.servers_count_prefix")) + sub.profile_count + " · " + sub.last_updated;
+                            text: root.lbl_servers_count_prefix + sub.profile_count + " · " + sub.last_updated;
                             style: R3xTypography.body_sm;
                             color: R3xPalette.on_surface_variant;
                             vertical_alignment: center;
@@ -271,13 +278,13 @@ export component SubscriptionsScreen {
                             ConnectedGroupButton {
                                 position: GroupPosition.first;
                                 icon: R3xIcons.refresh;
-                                label: R3xI18n.t("common.refresh");
+                                label: root.lbl_refresh;
                                 clicked => { R3xAppState.refresh_subscription(sub.id); }
                             }
                             ConnectedGroupButton {
                                 position: GroupPosition.middle;
                                 icon: R3xIcons.public;
-                                label: R3xI18n.t("subs.nodes");
+                                label: root.lbl_nodes;
                                 clicked => {
                                     R3xAppState.select_subscription(sub.id);
                                     R3xAppState.nav_selected(2);
@@ -287,7 +294,7 @@ export component SubscriptionsScreen {
                                 position: GroupPosition.last;
                                 icon: R3xIcons.delete;
                                 label: "";
-                                tooltip: R3xI18n.t("common.delete");
+                                tooltip: root.lbl_delete;
                                 clicked => { R3xAppState.delete_subscription(sub.id); }
                             }
                         }
@@ -298,7 +305,7 @@ export component SubscriptionsScreen {
                         spacing: R3xMetrics.space_sm;
 
                         MaterialText {
-                            text: (R3xI18n.t("subs.servers_count_prefix")) + sub.profile_count + " · " + sub.last_updated;
+                            text: root.lbl_servers_count_prefix + sub.profile_count + " · " + sub.last_updated;
                             style: R3xTypography.body_sm;
                             color: R3xPalette.on_surface_variant;
                             wrap: word_wrap;
@@ -312,14 +319,14 @@ export component SubscriptionsScreen {
                                 horizontal_stretch: 1;
                                 position: GroupPosition.first;
                                 icon: R3xIcons.refresh;
-                                label: R3xI18n.t("common.refresh");
+                                label: root.lbl_refresh;
                                 clicked => { R3xAppState.refresh_subscription(sub.id); }
                             }
                             ConnectedGroupButton {
                                 horizontal_stretch: 1;
                                 position: GroupPosition.middle;
                                 icon: R3xIcons.public;
-                                label: R3xI18n.t("subs.nodes");
+                                label: root.lbl_nodes;
                                 clicked => {
                                     R3xAppState.select_subscription(sub.id);
                                     R3xAppState.nav_selected(2);
@@ -329,7 +336,7 @@ export component SubscriptionsScreen {
                                 position: GroupPosition.last;
                                 icon: R3xIcons.delete;
                                 label: "";
-                                tooltip: R3xI18n.t("common.delete");
+                                tooltip: root.lbl_delete;
                                 clicked => { R3xAppState.delete_subscription(sub.id); }
                             }
                         }

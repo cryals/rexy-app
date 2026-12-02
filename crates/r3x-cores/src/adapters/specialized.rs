@@ -1,6 +1,7 @@
 use super::common::{
-    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats, resolve_manifest,
-    restrict_secret_file, spawn_process_with_args, stop_process_handle, validate_basic_endpoint,
+    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats,
+    ensure_private_dir, is_process_alive, reject_control_chars, resolve_manifest,
+    spawn_process_with_args, stop_process_handle, validate_basic_endpoint, write_secret_file,
 };
 use crate::supervisor::ProcessRegistry;
 use parking_lot::RwLock;
@@ -14,7 +15,6 @@ use r3x_engine::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
@@ -65,15 +65,19 @@ impl CoreAdapter for ShadowsocksRustAdapter {
 
     fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
         validate_basic_endpoint(profile, "shadowsocks-rust")?;
-        if profile
+        let Some(pw) = profile
             .auth
             .inline_secret
             .as_ref()
-            .is_none_or(|s| s.is_empty())
-        {
+            .filter(|s| !s.is_empty())
+        else {
             return Err(R3xError::Validation(
                 "Shadowsocks profile missing password/PSK".to_owned(),
             ));
+        };
+        reject_control_chars("Shadowsocks password", pw.expose())?;
+        if let Some(cipher) = profile.protocol.cipher.as_deref() {
+            reject_control_chars("Shadowsocks cipher", cipher)?;
         }
         Ok(())
     }
@@ -84,7 +88,7 @@ impl CoreAdapter for ShadowsocksRustAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let p = &ctx.profile;
             let listen_ip = if ctx.allow_lan {
                 "0.0.0.0"
@@ -103,8 +107,7 @@ impl CoreAdapter for ShadowsocksRustAdapter {
             let contents =
                 serde_json::to_string_pretty(&cfg).map_err(|e| R3xError::Storage(e.to_string()))?;
             let config_path = ctx.work_dir.join("sslocal.json");
-            fs::write(&config_path, &contents)?;
-            restrict_secret_file(&config_path)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::ShadowsocksRust,
                 config_path,
@@ -163,8 +166,12 @@ impl CoreAdapter for ShadowsocksRustAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
@@ -281,8 +288,12 @@ impl CoreAdapter for V2FlyAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
@@ -336,7 +347,17 @@ impl CoreAdapter for JuicityAdapter {
     }
 
     fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
-        validate_basic_endpoint(profile, "Juicity")
+        validate_basic_endpoint(profile, "Juicity")?;
+        if let Some(uuid) = &profile.auth.username {
+            reject_control_chars("Juicity UUID", uuid)?;
+        }
+        if let Some(pw) = &profile.auth.inline_secret {
+            reject_control_chars("Juicity password", pw.expose())?;
+        }
+        if let Some(cc) = &profile.options.congestion_control {
+            reject_control_chars("Juicity congestion_control", cc)?;
+        }
+        Ok(())
     }
 
     fn generate_config<'a>(
@@ -345,7 +366,7 @@ impl CoreAdapter for JuicityAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let p = &ctx.profile;
             let listen_ip = if ctx.allow_lan {
                 "0.0.0.0"
@@ -363,8 +384,7 @@ impl CoreAdapter for JuicityAdapter {
             let contents =
                 serde_json::to_string_pretty(&cfg).map_err(|e| R3xError::Storage(e.to_string()))?;
             let config_path = ctx.work_dir.join("juicity.json");
-            fs::write(&config_path, &contents)?;
-            restrict_secret_file(&config_path)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Juicity,
                 config_path,
@@ -421,8 +441,12 @@ impl CoreAdapter for JuicityAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
@@ -476,7 +500,11 @@ impl CoreAdapter for BrookAdapter {
     }
 
     fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
-        validate_basic_endpoint(profile, "Brook")
+        validate_basic_endpoint(profile, "Brook")?;
+        if let Some(pw) = &profile.auth.inline_secret {
+            reject_control_chars("Brook password", pw.expose())?;
+        }
+        Ok(())
     }
 
     fn generate_config<'a>(
@@ -485,7 +513,7 @@ impl CoreAdapter for BrookAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let p = &ctx.profile;
             let listen_ip = if ctx.allow_lan {
                 "0.0.0.0"
@@ -500,8 +528,7 @@ impl CoreAdapter for BrookAdapter {
             let contents =
                 serde_json::to_string_pretty(&cfg).map_err(|e| R3xError::Storage(e.to_string()))?;
             let config_path = ctx.work_dir.join("brook.json");
-            fs::write(&config_path, &contents)?;
-            restrict_secret_file(&config_path)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Brook,
                 config_path,
@@ -525,6 +552,9 @@ impl CoreAdapter for BrookAdapter {
             let srv = parsed["server"].as_str().unwrap_or("127.0.0.1:443");
             let pw = parsed["password"].as_str().unwrap_or("");
             let socks = parsed["socks5"].as_str().unwrap_or("127.0.0.1:10809");
+            reject_control_chars("Brook server", srv)?;
+            reject_control_chars("Brook password", pw)?;
+            reject_control_chars("Brook socks5", socks)?;
             let work_dir = config
                 .config_path
                 .parent()
@@ -567,8 +597,12 @@ impl CoreAdapter for BrookAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
@@ -626,7 +660,26 @@ impl CoreAdapter for TorAdapter {
         }
     }
 
-    fn validate_profile(&self, _profile: &Profile) -> Result<(), R3xError> {
+    fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
+        if let Some(bridge) = profile.options.raw_extra.get("bridge") {
+            reject_control_chars("Tor bridge", bridge)?;
+            let lower = bridge.to_ascii_lowercase();
+            if [
+                "clienttransportplugin",
+                "exec",
+                "socksport",
+                "controlport",
+                "%include",
+            ]
+            .iter()
+            .any(|forbidden| lower.contains(forbidden))
+                || bridge.contains('\\')
+            {
+                return Err(R3xError::SecurityViolation(
+                    "Tor bridge contains disallowed directive tokens".to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -635,9 +688,10 @@ impl CoreAdapter for TorAdapter {
         ctx: &'a CoreConfigContext,
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
-            fs::create_dir_all(&ctx.work_dir)?;
+            self.validate_profile(&ctx.profile)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let data_dir = ctx.work_dir.join("tor_data");
-            fs::create_dir_all(&data_dir)?;
+            ensure_private_dir(&data_dir)?;
             let mut torrc = format!(
                 "SocksPort {}\nDataDirectory {}\nLog notice stdout\n",
                 ctx.socks_port,
@@ -647,7 +701,7 @@ impl CoreAdapter for TorAdapter {
                 torrc.push_str(&format!("UseBridges 1\nBridge {bridge}\n"));
             }
             let config_path = ctx.work_dir.join("torrc");
-            fs::write(&config_path, &torrc)?;
+            write_secret_file(&config_path, &torrc)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::Tor,
                 config_path,
@@ -700,8 +754,12 @@ impl CoreAdapter for TorAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {
@@ -840,11 +898,12 @@ impl ExternalCliVpnAdapter {
     fn build_cli_args(&self, profile: &Profile) -> Vec<String> {
         let target = format!("{}:{}", profile.endpoint.host, profile.endpoint.port);
         match self.id {
-            CoreId::OpenConnect => vec![target],
+            CoreId::OpenConnect => vec!["--".to_owned(), target],
             CoreId::OpenSshTun => vec![
                 "-N".to_owned(),
                 "-w".to_owned(),
                 "0:0".to_owned(),
+                "--".to_owned(),
                 profile.endpoint.host.clone(),
             ],
             _ => vec!["--server".to_owned(), target],
@@ -878,7 +937,14 @@ impl CoreAdapter for ExternalCliVpnAdapter {
     }
 
     fn validate_profile(&self, profile: &Profile) -> Result<(), R3xError> {
-        validate_basic_endpoint(profile, self.id.display_name())
+        validate_basic_endpoint(profile, self.id.display_name())?;
+        reject_control_chars("VPN endpoint host", &profile.endpoint.host)?;
+        if profile.endpoint.host.trim_start().starts_with('-') {
+            return Err(R3xError::SecurityViolation(
+                "VPN endpoint host must not begin with '-'".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn generate_config<'a>(
@@ -887,7 +953,7 @@ impl CoreAdapter for ExternalCliVpnAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let args = self.build_cli_args(&ctx.profile);
             let contents = serde_json::to_string_pretty(&json!({
                 "core": self.id,
@@ -897,7 +963,7 @@ impl CoreAdapter for ExternalCliVpnAdapter {
             }))
             .map_err(|e| R3xError::Storage(e.to_string()))?;
             let config_path = ctx.work_dir.join("external-vpn.json");
-            fs::write(&config_path, &contents)?;
+            write_secret_file(&config_path, &contents)?;
             Ok(GeneratedCoreConfig {
                 core_id: self.id,
                 config_path,
@@ -926,6 +992,9 @@ impl CoreAdapter for ExternalCliVpnAdapter {
                         .collect()
                 })
                 .unwrap_or_default();
+            for arg in &args {
+                reject_control_chars("VPN CLI arg", arg)?;
+            }
             let work_dir = config
                 .config_path
                 .parent()
@@ -965,8 +1034,12 @@ impl CoreAdapter for ExternalCliVpnAdapter {
         Box::pin(async move { Ok(collect_pid_stats(handle)) })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {

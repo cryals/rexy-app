@@ -5,9 +5,30 @@ use r3x_domain::{
 use r3x_network::inspect_os_dns_servers;
 use r3x_storage::R3xDatabase;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, UdpSocket, lookup_host};
+
+static SHARED_DOH_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn shared_doh_client() -> Result<reqwest::Client, String> {
+    SHARED_DOH_CLIENT
+        .get_or_init(|| {
+            ensure_rustls_ring();
+            let root_store =
+                rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let tls = rustls::ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            reqwest::Client::builder()
+                .use_preconfigured_tls(tls)
+                .timeout(Duration::from_secs(10))
+                .user_agent("R3X-DNS-Probe/1.3")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+}
 
 #[derive(Debug, Clone)]
 pub struct DnsProbeResult {
@@ -139,35 +160,28 @@ pub async fn test_dns_resolver(resolver: &DnsResolver, timeout: Duration) -> Dns
                 details: "System resolver lookup timed out".to_owned(),
             },
         },
-        DnsMode::DoH => {
-            ensure_rustls_ring();
-            match reqwest::Client::builder()
-                .timeout(timeout)
-                .user_agent("R3X-DNS-Probe/0.1")
-                .build()
-            {
-                Ok(client) => match client.head(&resolver.address).send().await {
-                    Ok(resp) => DnsProbeResult {
-                        reachable: true,
-                        latency_ms: start.elapsed().as_millis() as u64,
-                        details: format!(
-                            "DoH HTTPS endpoint responded with HTTP {}",
-                            resp.status().as_u16()
-                        ),
-                    },
-                    Err(e) => DnsProbeResult {
-                        reachable: false,
-                        latency_ms: start.elapsed().as_millis() as u64,
-                        details: format!("DoH probe failed: {e}"),
-                    },
+        DnsMode::DoH => match shared_doh_client() {
+            Ok(client) => match client.head(&resolver.address).timeout(timeout).send().await {
+                Ok(resp) => DnsProbeResult {
+                    reachable: true,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    details: format!(
+                        "DoH HTTPS endpoint responded with HTTP {}",
+                        resp.status().as_u16()
+                    ),
                 },
                 Err(e) => DnsProbeResult {
                     reachable: false,
                     latency_ms: start.elapsed().as_millis() as u64,
-                    details: format!("HTTP TLS client init failed: {e}"),
+                    details: format!("DoH probe failed: {e}"),
                 },
-            }
-        }
+            },
+            Err(e) => DnsProbeResult {
+                reachable: false,
+                latency_ms: start.elapsed().as_millis() as u64,
+                details: format!("HTTP TLS client init failed: {e}"),
+            },
+        },
         DnsMode::DoT => {
             let host_port = resolver.address.trim_start_matches("tls://");
             let target = if host_port.contains(':') {
@@ -310,11 +324,13 @@ pub fn check_dns_leaks(dns: &DnsConfig, tunnel_active: bool) -> DiagnosticResult
                     check_id: DiagnosticCheckId::DnsLeaks,
                     status: DiagnosticStatus::Passed,
                     summary: format!(
-                        "Encrypted DNS configured ({:?}); {} OS interface resolver(s) inspected",
+                        "Static DNS config check: {:?} active ({} OS interface resolver(s) detected)",
                         dns.primary.mode,
                         os_servers.len()
                     ),
-                    technical_details,
+                    technical_details: format!(
+                        "{technical_details}; verification=static_config_only"
+                    ),
                     suggested_actions: Vec::new(),
                     related_settings_section: Some("routing_dns".to_owned()),
                     duration_ms: Some(1),

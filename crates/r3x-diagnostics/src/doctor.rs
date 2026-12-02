@@ -7,15 +7,54 @@ use r3x_domain::{
 };
 use r3x_engine::{CoreSelectionContext, CoreSelector, R3xEngine};
 use r3x_network::{
-    check_tun_capability, create_platform_proxy_backend, is_local_port_available,
-    list_network_interfaces,
+    NetworkInterfaceInfo, TunCapabilityReport, check_tun_capability, create_platform_proxy_backend,
+    is_local_port_available, list_network_interfaces,
 };
-use r3x_security::Redactor;
+use r3x_security::{Redactor, validate_strict_sni_hostname};
 use r3x_storage::{R3xDatabase, create_default_secret_store};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, lookup_host};
+
+static SHARED_DOCTOR_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn build_doctor_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+    if proxy_url.is_none() {
+        return SHARED_DOCTOR_CLIENT
+            .get_or_init(|| {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let root_store = rustls::RootCertStore::from_iter(
+                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+                );
+                let tls = rustls::ClientConfig::builder()
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth();
+                reqwest::Client::builder()
+                    .use_preconfigured_tls(tls)
+                    .timeout(Duration::from_secs(4))
+                    .user_agent("R3X-TLS-Doctor/1.3")
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .clone();
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    let mut builder = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .timeout(Duration::from_secs(4))
+        .user_agent("R3X-TLS-Doctor/1.3");
+    if let Some(px) = proxy_url {
+        let proxy = reqwest::Proxy::all(px).map_err(|e| e.to_string())?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
 
 pub struct DiagnosticContext {
     pub db: Arc<R3xDatabase>,
@@ -42,10 +81,76 @@ impl NetworkDoctor {
     }
 
     pub async fn run_all(&self) -> DiagnosticReport {
+        self.run_all_with_proxy(None).await
+    }
+
+    pub async fn run_all_with_proxy(&self, proxy_url: Option<&str>) -> DiagnosticReport {
+        let net_ifaces = list_network_interfaces();
+        let tun_cap = check_tun_capability();
+
+        let (internet_res, dns_res, server_res, tls_res) = tokio::join!(
+            self.run_timed(DiagnosticCheckId::InternetConnectivity, || async {
+                self.check_internet_connectivity(proxy_url).await
+            }),
+            self.run_timed(DiagnosticCheckId::DnsResolution, || async {
+                self.check_dns_resolution().await
+            }),
+            self.run_timed(DiagnosticCheckId::ServerReachability, || async {
+                self.check_server_reachability().await
+            }),
+            self.run_timed(DiagnosticCheckId::TlsConnectivity, || async {
+                self.check_tls_connectivity(proxy_url).await
+            }),
+        );
+
+        let connected = matches!(
+            self.ctx.engine.connection_state(),
+            ConnectionState::Connected
+        );
+
         let mut results = Vec::with_capacity(DiagnosticCheckId::all().len());
         for &check_id in DiagnosticCheckId::all() {
-            results.push(self.run_check(check_id).await);
+            let res = match check_id {
+                DiagnosticCheckId::InternetConnectivity => internet_res.clone(),
+                DiagnosticCheckId::DnsResolution => dns_res.clone(),
+                DiagnosticCheckId::ServerReachability => server_res.clone(),
+                DiagnosticCheckId::TlsConnectivity => tls_res.clone(),
+                DiagnosticCheckId::CoreProcessHealth => {
+                    self.run_sync_timed(|| self.check_core_health())
+                }
+                DiagnosticCheckId::ConfigurationValidity => {
+                    self.run_sync_timed(|| self.check_config_validity())
+                }
+                DiagnosticCheckId::CoreCompatibility => {
+                    self.run_sync_timed(|| self.check_core_compatibility())
+                }
+                DiagnosticCheckId::TunInterface => {
+                    self.run_sync_timed(|| self.check_tun_interface_with(&tun_cap))
+                }
+                DiagnosticCheckId::SystemProxy => self.run_sync_timed(|| self.check_system_proxy()),
+                DiagnosticCheckId::RoutingState => {
+                    self.run_sync_timed(|| self.check_routing_state())
+                }
+                DiagnosticCheckId::Ipv4Connectivity => {
+                    self.run_sync_timed(|| self.check_ip_family_with(false, &net_ifaces))
+                }
+                DiagnosticCheckId::Ipv6Connectivity => {
+                    self.run_sync_timed(|| self.check_ip_family_with(true, &net_ifaces))
+                }
+                DiagnosticCheckId::DnsLeaks => check_dns_leaks(&self.ctx.dns, connected),
+                DiagnosticCheckId::NetworkAdapterConflicts => {
+                    self.run_sync_timed(|| self.check_adapter_conflicts_with(&net_ifaces))
+                }
+                DiagnosticCheckId::RequiredPermissions => {
+                    self.run_sync_timed(|| self.check_permissions_with(&tun_cap))
+                }
+                DiagnosticCheckId::LocalPortAvailability => {
+                    self.run_sync_timed(|| self.check_local_ports())
+                }
+            };
+            results.push(res);
         }
+
         let report = DiagnosticReport {
             generated_at: Utc::now(),
             platform: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
@@ -57,13 +162,38 @@ impl NetworkDoctor {
         redacted
     }
 
+    async fn run_timed<F, Fut>(&self, _id: DiagnosticCheckId, f: F) -> DiagnosticResult
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = DiagnosticResult>,
+    {
+        let start = Instant::now();
+        let mut res = f().await;
+        if res.duration_ms.is_none() {
+            res.duration_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        res
+    }
+
+    fn run_sync_timed<F>(&self, f: F) -> DiagnosticResult
+    where
+        F: FnOnce() -> DiagnosticResult,
+    {
+        let start = Instant::now();
+        let mut res = f();
+        if res.duration_ms.is_none() {
+            res.duration_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        res
+    }
+
     pub async fn run_check(&self, id: DiagnosticCheckId) -> DiagnosticResult {
         let start = Instant::now();
         let mut res = match id {
-            DiagnosticCheckId::InternetConnectivity => self.check_internet_connectivity().await,
+            DiagnosticCheckId::InternetConnectivity => self.check_internet_connectivity(None).await,
             DiagnosticCheckId::DnsResolution => self.check_dns_resolution().await,
             DiagnosticCheckId::ServerReachability => self.check_server_reachability().await,
-            DiagnosticCheckId::TlsConnectivity => self.check_tls_connectivity().await,
+            DiagnosticCheckId::TlsConnectivity => self.check_tls_connectivity(None).await,
             DiagnosticCheckId::CoreProcessHealth => self.check_core_health(),
             DiagnosticCheckId::ConfigurationValidity => self.check_config_validity(),
             DiagnosticCheckId::CoreCompatibility => self.check_core_compatibility(),
@@ -89,7 +219,42 @@ impl NetworkDoctor {
         res
     }
 
-    async fn check_internet_connectivity(&self) -> DiagnosticResult {
+    async fn check_internet_connectivity(&self, proxy_url: Option<&str>) -> DiagnosticResult {
+        if self.ctx.connectivity_probe_addr.is_none()
+            && let Some(px) = proxy_url
+            && let Ok(client) = build_doctor_http_client(Some(px))
+        {
+            return match client
+                .head("https://cp.cloudflare.com/generate_204")
+                .send()
+                .await
+            {
+                Ok(resp) => DiagnosticResult {
+                    check_id: DiagnosticCheckId::InternetConnectivity,
+                    status: DiagnosticStatus::Passed,
+                    summary: format!(
+                        "Tunnel HTTP connectivity verified (HTTP {})",
+                        resp.status().as_u16()
+                    ),
+                    technical_details: format!("mode=tunnel_proxy; status={}", resp.status()),
+                    suggested_actions: Vec::new(),
+                    related_settings_section: Some("connection".to_owned()),
+                    duration_ms: None,
+                },
+                Err(e) => DiagnosticResult {
+                    check_id: DiagnosticCheckId::InternetConnectivity,
+                    status: DiagnosticStatus::Failed,
+                    summary: "Tunnel HTTP probe failed via local proxy".to_owned(),
+                    technical_details: format!("mode=tunnel_proxy; error={e}"),
+                    suggested_actions: vec![
+                        "Inspect active core logs or switch server profile".to_owned(),
+                    ],
+                    related_settings_section: Some("connection".to_owned()),
+                    duration_ms: None,
+                },
+            };
+        }
+
         let target = self
             .ctx
             .connectivity_probe_addr
@@ -199,9 +364,9 @@ impl NetworkDoctor {
             Ok(Ok(_)) => DiagnosticResult {
                 check_id: DiagnosticCheckId::ServerReachability,
                 status: DiagnosticStatus::Passed,
-                summary: format!("TCP handshake succeeded with {target}"),
+                summary: format!("Direct pre-tunnel TCP handshake succeeded with {target}"),
                 technical_details: format!(
-                    "profile={}; protocol={:?}",
+                    "mode=direct_pre_tunnel; profile={}; protocol={:?}",
                     profile.effective_name(),
                     profile.protocol.protocol_type
                 ),
@@ -232,22 +397,50 @@ impl NetworkDoctor {
         }
     }
 
-    async fn check_tls_connectivity(&self) -> DiagnosticResult {
+    async fn check_tls_connectivity(&self, proxy_url: Option<&str>) -> DiagnosticResult {
         let url_opt = if let Some(ref custom) = self.ctx.tls_probe_url {
             Some((custom.clone(), "configured TLS probe"))
         } else if let Some(ref profile) = self.ctx.active_profile {
             match &profile.security {
                 SecurityConfig::Tls(tls) => {
                     let sni = tls.sni.as_deref().unwrap_or(&profile.endpoint.host);
+                    if let Err(err) = validate_strict_sni_hostname(sni) {
+                        return DiagnosticResult {
+                            check_id: DiagnosticCheckId::TlsConnectivity,
+                            status: DiagnosticStatus::Failed,
+                            summary: "Invalid TLS SNI hostname rejected".to_owned(),
+                            technical_details: err.to_string(),
+                            suggested_actions: vec![
+                                "Replace profile SNI with a valid RFC 1123 hostname".to_owned(),
+                            ],
+                            related_settings_section: Some("servers".to_owned()),
+                            duration_ms: None,
+                        };
+                    }
                     Some((
                         format!("https://{sni}:{}", profile.endpoint.port),
                         "profile TLS SNI",
                     ))
                 }
-                SecurityConfig::Reality(r) => Some((
-                    format!("https://{}:443", r.sni),
-                    "profile REALITY masquerade SNI",
-                )),
+                SecurityConfig::Reality(r) => {
+                    if let Err(err) = validate_strict_sni_hostname(&r.sni) {
+                        return DiagnosticResult {
+                            check_id: DiagnosticCheckId::TlsConnectivity,
+                            status: DiagnosticStatus::Failed,
+                            summary: "Invalid REALITY SNI hostname rejected".to_owned(),
+                            technical_details: err.to_string(),
+                            suggested_actions: vec![
+                                "Replace profile SNI with a valid RFC 1123 hostname".to_owned(),
+                            ],
+                            related_settings_section: Some("servers".to_owned()),
+                            duration_ms: None,
+                        };
+                    }
+                    Some((
+                        format!("https://{}:443", r.sni),
+                        "profile REALITY masquerade SNI",
+                    ))
+                }
                 _ => None,
             }
         } else {
@@ -266,12 +459,13 @@ impl NetworkDoctor {
             };
         };
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(4))
-            .user_agent("R3X-TLS-Doctor/0.1")
-            .build()
-        else {
+        let effective_proxy = self
+            .ctx
+            .tls_probe_url
+            .is_none()
+            .then_some(proxy_url)
+            .flatten();
+        let Ok(client) = build_doctor_http_client(effective_proxy) else {
             return DiagnosticResult {
                 check_id: DiagnosticCheckId::TlsConnectivity,
                 status: DiagnosticStatus::Failed,
@@ -476,6 +670,10 @@ impl NetworkDoctor {
 
     fn check_tun_interface(&self) -> DiagnosticResult {
         let tun = check_tun_capability();
+        self.check_tun_interface_with(&tun)
+    }
+
+    fn check_tun_interface_with(&self, tun: &TunCapabilityReport) -> DiagnosticResult {
         DiagnosticResult {
             check_id: DiagnosticCheckId::TunInterface,
             status: if tun.available && !tun.requires_elevation {
@@ -485,7 +683,7 @@ impl NetworkDoctor {
             } else {
                 DiagnosticStatus::Failed
             },
-            summary: tun.details,
+            summary: tun.details.clone(),
             technical_details: format!(
                 "available={}; requires_elevation={}",
                 tun.available, tun.requires_elevation
@@ -594,8 +792,16 @@ impl NetworkDoctor {
 
     fn check_ip_family(&self, ipv6: bool) -> DiagnosticResult {
         let ifaces = list_network_interfaces();
+        self.check_ip_family_with(ipv6, &ifaces)
+    }
+
+    fn check_ip_family_with(
+        &self,
+        ipv6: bool,
+        ifaces: &[NetworkInterfaceInfo],
+    ) -> DiagnosticResult {
         let mut addrs = Vec::new();
-        for iface in &ifaces {
+        for iface in ifaces {
             for net in &iface.ip_networks {
                 let ip_str = net.split('/').next().unwrap_or(net);
                 if let Ok(ip) = ip_str.parse::<IpAddr>()
@@ -663,6 +869,10 @@ impl NetworkDoctor {
 
     fn check_adapter_conflicts(&self) -> DiagnosticResult {
         let ifaces = list_network_interfaces();
+        self.check_adapter_conflicts_with(&ifaces)
+    }
+
+    fn check_adapter_conflicts_with(&self, ifaces: &[NetworkInterfaceInfo]) -> DiagnosticResult {
         let vpn_ifaces: Vec<String> = ifaces
             .iter()
             .filter(|i| {
@@ -715,6 +925,10 @@ impl NetworkDoctor {
 
     fn check_permissions(&self) -> DiagnosticResult {
         let tun = check_tun_capability();
+        self.check_permissions_with(&tun)
+    }
+
+    fn check_permissions_with(&self, tun: &TunCapabilityReport) -> DiagnosticResult {
         let store = create_default_secret_store();
         let status = if store.is_available() && (!tun.requires_elevation || tun.available) {
             DiagnosticStatus::Passed
@@ -786,9 +1000,71 @@ impl NetworkDoctor {
     }
 }
 
+fn mask_non_doc_public_ip_token(tok: &str) -> Option<String> {
+    let stripped =
+        tok.trim_matches(|c: char| matches!(c, '[' | ']' | '\'' | '"' | ',' | ';' | ')'));
+    if stripped.is_empty()
+        || !stripped
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/'))
+    {
+        return None;
+    }
+    let (ip_part, prefix_part) = match stripped.split_once('/') {
+        Some((ip, pfx)) => (ip, Some(pfx)),
+        None => (stripped, None),
+    };
+    let ip: IpAddr = ip_part.parse().ok()?;
+    let keep = match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_documentation()
+                || v4.octets() == [1, 1, 1, 1]
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || (v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
+        }
+    };
+    if keep {
+        return None;
+    }
+    let replacement = if prefix_part.is_some() {
+        "[REDACTED_CIDR]"
+    } else {
+        "[REDACTED_IP]"
+    };
+    Some(tok.replacen(stripped, replacement, 1))
+}
+
+fn redact_public_ips_in_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for chunk in input.split_inclusive(' ') {
+        if let Some(masked) = mask_non_doc_public_ip_token(chunk.trim_end()) {
+            let trailing_ws = &chunk[chunk.trim_end().len()..];
+            out.push_str(&masked);
+            out.push_str(trailing_ws);
+        } else {
+            out.push_str(chunk);
+        }
+    }
+    out
+}
+
 #[must_use]
 pub fn export_redacted_report(report: &DiagnosticReport) -> String {
-    let redacted = Redactor::redact_diagnostic_report(report);
+    let mut redacted = Redactor::redact_diagnostic_report(report);
+    for res in &mut redacted.results {
+        res.summary = redact_public_ips_in_text(&res.summary);
+        res.technical_details = redact_public_ips_in_text(&res.technical_details);
+    }
     let raw = serde_json::to_string_pretty(&redacted).unwrap_or_else(|_| "{}".to_owned());
     Redactor::redact_str(&raw)
 }

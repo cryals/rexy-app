@@ -10,9 +10,16 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
+
+const MAX_CONCURRENT_IPC_CONNECTIONS: usize = 32;
+const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const IPC_CONN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -25,7 +32,21 @@ pub enum SocketAddress {
 impl SocketAddress {
     #[must_use]
     pub fn default_daemon() -> Self {
-        Self::Namespaced("dev.rexy.r3x.daemon.v1.sock".to_owned())
+        #[cfg(unix)]
+        {
+            let base = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    let uid = unsafe { libc::geteuid() };
+                    std::env::temp_dir().join(format!("r3x-runtime-{uid}"))
+                });
+            Self::FilePath(base.join("r3x").join("daemon.sock"))
+        }
+        #[cfg(not(unix))]
+        {
+            Self::Namespaced("dev.rexy.r3x.daemon.v1.sock".to_owned())
+        }
     }
 
     pub fn into_name(&self) -> Result<Name<'static>, R3xError> {
@@ -53,6 +74,14 @@ pub struct IpcServer {
     handler: Arc<dyn IpcHandler>,
 }
 
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        if let SocketAddress::FilePath(ref path) = self.address {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl IpcServer {
     pub fn bind(
         address: SocketAddress,
@@ -61,7 +90,20 @@ impl IpcServer {
     ) -> Result<Self, R3xError> {
         if let SocketAddress::FilePath(ref path) = address {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut builder = std::fs::DirBuilder::new();
+                    builder.recursive(true).mode(0o700);
+                    builder.create(parent)?;
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
             }
             if path.exists() {
                 let _ = std::fs::remove_file(path);
@@ -89,10 +131,15 @@ impl IpcServer {
     }
 
     pub async fn run(self, cancel: CancellationToken) -> Result<(), R3xError> {
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS));
+        let mut tasks = JoinSet::new();
         loop {
+            while tasks.try_join_next().is_some() {}
             tokio::select! {
                 () = cancel.cancelled() => {
                     debug!("IPC server shutting down");
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
                     if let SocketAddress::FilePath(ref path) = self.address {
                         let _ = std::fs::remove_file(path);
                     }
@@ -101,16 +148,30 @@ impl IpcServer {
                 accept_res = self.listener.accept() => {
                     match accept_res {
                         Ok(stream) => {
+                            let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                                warn!("IPC connection limit reached; rejecting client");
+                                drop(stream);
+                                continue;
+                            };
                             let expected_token = self.auth_token.clone();
                             let handler = Arc::clone(&self.handler);
-                            tokio::spawn(async move {
-                                if let Err(err) = handle_connection(stream, &expected_token, handler).await {
-                                    debug!(error = %err, "IPC client connection closed");
+                            tasks.spawn(async move {
+                                let _permit = permit;
+                                match tokio::time::timeout(
+                                    IPC_CONN_TIMEOUT,
+                                    handle_connection(stream, &expected_token, handler),
+                                )
+                                .await
+                                {
+                                    Ok(Err(err)) => debug!(error = %err, "IPC client connection closed"),
+                                    Err(_) => debug!("IPC client connection timed out"),
+                                    Ok(Ok(())) => {}
                                 }
                             });
                         }
                         Err(err) => {
                             warn!(error = %err, "IPC accept error");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
                         }
                     }
                 }
@@ -124,7 +185,9 @@ async fn handle_connection(
     expected_token: &str,
     handler: Arc<dyn IpcHandler>,
 ) -> Result<(), R3xError> {
-    let req: IpcRequest = read_frame(&mut stream).await?;
+    let req: IpcRequest = tokio::time::timeout(IPC_IO_TIMEOUT, read_frame(&mut stream))
+        .await
+        .map_err(|_| R3xError::Timeout(IPC_IO_TIMEOUT.as_millis() as u64))??;
     let response_payload = if req.protocol_version != IPC_PROTOCOL_VERSION {
         IpcPayload::Error(IpcErrorPayload {
             code: "E_IPC_VERSION_MISMATCH".to_owned(),
@@ -160,7 +223,9 @@ async fn handle_connection(
         request_id: req.request_id,
         payload: response_payload,
     };
-    write_frame(&mut stream, &resp).await
+    tokio::time::timeout(IPC_IO_TIMEOUT, write_frame(&mut stream, &resp))
+        .await
+        .map_err(|_| R3xError::Timeout(IPC_IO_TIMEOUT.as_millis() as u64))?
 }
 
 #[derive(Debug, Clone)]

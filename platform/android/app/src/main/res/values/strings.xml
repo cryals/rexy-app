@@ -3,6 +3,24 @@
     <string name="app_name">R3X</string>
     <string name="vpn_channel_name">R3X VPN Tunnel</string>
     <string name="vpn_channel_description">Persistent status notification while R3X VPN tunnel is active</string>
+    <string name="provisioning_channel_name">R3X Background Setup</string>
+    <string name="provisioning_channel_description">Progress updates while downloading routing rules and core assets</string>
     <string name="vpn_notification_active">R3X multi-core tunnel active</string>
+    <string name="vpn_notification_paused">Paused</string>
+    <string name="vpn_notification_paused_sub">Tap Resume to reconnect</string>
+    <string name="vpn_sub_connected">Connected · %1$s</string>
+    <string name="vpn_action_pause">Pause</string>
+    <string name="vpn_action_resume">Resume</string>
     <string name="vpn_action_disconnect">Disconnect</string>
+    <string name="qs_tile_label">R3X VPN</string>
+    <string name="qs_state_connected">Connected</string>
+    <string name="qs_state_connecting">Connecting…</string>
+    <string name="qs_state_paused">Paused</string>
+    <string name="qs_state_disconnected">Disconnected</string>
+    <string name="widget_mini_description">R3X 1x1 quick VPN toggle</string>
+    <string name="widget_card_description">R3X 2x2 Material 3 Expressive VPN status &amp; toggle card</string>
+    <string name="widget_tap_connect">Tap to connect</string>
+    <string name="widget_btn_connect">Connect</string>
+    <string name="widget_btn_disconnect">Disconnect</string>
+    <string name="widget_btn_connecting">Wait…</string>
 </resources>

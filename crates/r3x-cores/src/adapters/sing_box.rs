@@ -1,3 +1,4 @@
+use super::common::{is_process_alive, write_secret_file};
 use crate::manifests::find_manifest;
 use crate::supervisor::{
     ProcessRegistry, SupervisedProcess, probe_tcp_ready, read_process_metrics,
@@ -5,9 +6,9 @@ use crate::supervisor::{
 use chrono::Utc;
 use parking_lot::RwLock;
 use r3x_domain::{
-    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, DnsConfig, DnsMode, FlowType, LogEntry,
-    Profile, ProtocolType, R3xError, RuleAction, RuleMatcher, SecurityConfig, SupportStatus,
-    TransportConfig,
+    ConnectionMode, CoreCapabilities, CoreId, CoreManifest, DnsConfig, DnsLeakProtectionMode,
+    DnsMode, FlowType, LogEntry, Profile, ProtocolType, R3xError, RuleAction, RuleMatcher,
+    SecurityConfig, SupportStatus, TransportConfig,
 };
 use r3x_engine::{
     BoxFuture, CoreAdapter, CoreConfigContext, CoreHealth, CoreStats, GeneratedCoreConfig,
@@ -303,6 +304,8 @@ impl SingBoxAdapter {
 
     fn build_dns_config(dns: &DnsConfig, use_bridged_tun: bool) -> (Value, &'static str) {
         let primary_raw = dns.primary.address.trim();
+        let detour_proxy =
+            !matches!(dns.leak_protection, DnsLeakProtectionMode::Off) || use_bridged_tun;
         match dns.primary.mode {
             DnsMode::System => (
                 json!({
@@ -318,6 +321,9 @@ impl SingBoxAdapter {
                     "server": if host.is_empty() { "1.1.1.1".to_owned() } else { host.clone() },
                     "server_port": port
                 });
+                if detour_proxy {
+                    srv["detour"] = json!("proxy");
+                }
                 if host.parse::<IpAddr>().is_err() && !host.is_empty() {
                     srv["domain_resolver"] = json!("dns-local");
                 }
@@ -357,6 +363,9 @@ impl SingBoxAdapter {
                     "server_port": port,
                     "path": path
                 });
+                if detour_proxy {
+                    srv["detour"] = json!("proxy");
+                }
                 if host.parse::<IpAddr>().is_err() {
                     srv["domain_resolver"] = json!("dns-local");
                 }
@@ -383,6 +392,9 @@ impl SingBoxAdapter {
                     "server": if host.is_empty() { "1.1.1.1".to_owned() } else { host.clone() },
                     "server_port": port
                 });
+                if detour_proxy {
+                    srv["detour"] = json!("proxy");
+                }
                 if host.parse::<IpAddr>().is_err() && !host.is_empty() {
                     srv["domain_resolver"] = json!("dns-local");
                 }
@@ -430,6 +442,106 @@ impl SingBoxAdapter {
         }
         rules
     }
+
+    fn build_config_bundle(
+        ctx: &CoreConfigContext,
+        clash_secret: &str,
+    ) -> Result<SingBoxConfigBundle, R3xError> {
+        let listen_ip = if ctx.allow_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
+        let use_bridged_tun = cfg!(target_os = "android") || ctx.tun_fd.is_some();
+        let mut inbounds = Vec::new();
+        let mut local_http = None;
+        let mut local_socks = None;
+        let mut tun_name = None;
+
+        if matches!(
+            ctx.mode,
+            ConnectionMode::SystemProxy | ConnectionMode::Mixed
+        ) || (use_bridged_tun && matches!(ctx.mode, ConnectionMode::Tun))
+        {
+            inbounds.push(json!({
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": listen_ip,
+                "listen_port": ctx.mixed_port
+            }));
+            local_http = Some(ctx.mixed_port);
+            local_socks = Some(ctx.mixed_port);
+        }
+
+        if matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed) {
+            tun_name = Some(ctx.tun_interface_name.clone());
+            if !use_bridged_tun {
+                inbounds.push(json!({
+                    "type": "tun",
+                    "tag": "tun-in",
+                    "interface_name": ctx.tun_interface_name,
+                    "address": if ctx.ipv6_enabled {
+                        json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+                    } else {
+                        json!(["172.19.0.1/30"])
+                    },
+                    "auto_route": true,
+                    "strict_route": true,
+                    "stack": "mixed"
+                }));
+            }
+        }
+
+        let (dns_cfg, resolver_tag) = Self::build_dns_config(&ctx.dns, use_bridged_tun);
+        let clash_port = ctx.http_port.saturating_add(100);
+
+        let cfg = json!({
+            "log": { "level": "warn", "timestamp": true },
+            "dns": dns_cfg,
+            "inbounds": inbounds,
+            "outbounds": [
+                Self::build_outbound(&ctx.profile)?,
+                { "type": "direct", "tag": "direct" }
+            ],
+            "route": {
+                "rules": Self::build_route_rules(ctx),
+                "final": "proxy",
+                "auto_detect_interface": !use_bridged_tun,
+                "default_domain_resolver": resolver_tag
+            },
+            "experimental": {
+                "clash_api": {
+                    "external_controller": format!("127.0.0.1:{clash_port}"),
+                    "secret": clash_secret,
+                    "access_control_allow_origin": ["http://127.0.0.1"],
+                    "access_control_allow_private_network": false
+                }
+            }
+        });
+
+        let contents = serde_json::to_string_pretty(&cfg)
+            .map_err(|e| R3xError::Storage(format!("serialize sing-box config: {e}")))?;
+        Ok(SingBoxConfigBundle {
+            contents,
+            local_http,
+            local_socks,
+            tun_name,
+            clash_port,
+        })
+    }
+
+    /// Renders sing-box JSON config purely in memory with redacted runtime API secret.
+    pub fn render_config_preview(ctx: &CoreConfigContext) -> Result<String, R3xError> {
+        Ok(Self::build_config_bundle(ctx, "***REDACTED***")?.contents)
+    }
+}
+
+struct SingBoxConfigBundle {
+    contents: String,
+    local_http: Option<u16>,
+    local_socks: Option<u16>,
+    tun_name: Option<String>,
+    clash_port: u16,
 }
 
 impl CoreAdapter for SingBoxAdapter {
@@ -480,88 +592,20 @@ impl CoreAdapter for SingBoxAdapter {
         ctx: &'a CoreConfigContext,
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
-            let listen_ip = if ctx.allow_lan {
-                "0.0.0.0"
-            } else {
-                "127.0.0.1"
-            };
-            let use_bridged_tun = cfg!(target_os = "android") || ctx.tun_fd.is_some();
-            let mut inbounds = Vec::new();
-            let mut local_http = None;
-            let mut local_socks = None;
-            let mut tun_name = None;
-
-            if matches!(
-                ctx.mode,
-                ConnectionMode::SystemProxy | ConnectionMode::Mixed
-            ) || (use_bridged_tun && matches!(ctx.mode, ConnectionMode::Tun))
-            {
-                inbounds.push(json!({
-                    "type": "mixed",
-                    "tag": "mixed-in",
-                    "listen": listen_ip,
-                    "listen_port": ctx.mixed_port
-                }));
-                local_http = Some(ctx.mixed_port);
-                local_socks = Some(ctx.mixed_port);
-            }
-
-            if matches!(ctx.mode, ConnectionMode::Tun | ConnectionMode::Mixed) {
-                tun_name = Some(ctx.tun_interface_name.clone());
-                if !use_bridged_tun {
-                    inbounds.push(json!({
-                        "type": "tun",
-                        "tag": "tun-in",
-                        "interface_name": ctx.tun_interface_name,
-                        "address": if ctx.ipv6_enabled {
-                            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
-                        } else {
-                            json!(["172.19.0.1/30"])
-                        },
-                        "auto_route": true,
-                        "strict_route": true,
-                        "stack": "mixed"
-                    }));
-                }
-            }
-
-            let (dns_cfg, resolver_tag) = Self::build_dns_config(&ctx.dns, use_bridged_tun);
-            let clash_port = ctx.http_port.saturating_add(100);
-
-            let cfg = json!({
-                "log": { "level": "warn", "timestamp": true },
-                "dns": dns_cfg,
-                "inbounds": inbounds,
-                "outbounds": [
-                    Self::build_outbound(&ctx.profile)?,
-                    { "type": "direct", "tag": "direct" }
-                ],
-                "route": {
-                    "rules": Self::build_route_rules(ctx),
-                    "final": "proxy",
-                    "auto_detect_interface": !use_bridged_tun,
-                    "default_domain_resolver": resolver_tag
-                },
-                "experimental": {
-                    "clash_api": {
-                        "external_controller": format!("127.0.0.1:{clash_port}")
-                    }
-                }
-            });
+            let clash_secret = r3x_security::generate_ipc_token();
+            let bundle = Self::build_config_bundle(ctx, &clash_secret)?;
 
             let config_path = ctx.work_dir.join("sing-box.json");
-            let contents = serde_json::to_string_pretty(&cfg)
-                .map_err(|e| R3xError::Storage(format!("serialize sing-box config: {e}")))?;
-            fs::write(&config_path, &contents)?;
+            write_secret_file(&config_path, &bundle.contents)?;
 
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::SingBox,
                 config_path,
-                config_contents: contents,
-                local_http_port: local_http,
-                local_socks_port: local_socks,
-                tun_interface_name: tun_name,
-                api_endpoint: Some(format!("127.0.0.1:{clash_port}")),
+                config_contents: bundle.contents,
+                local_http_port: bundle.local_http,
+                local_socks_port: bundle.local_socks,
+                tun_interface_name: bundle.tun_name,
+                api_endpoint: Some(format!("127.0.0.1:{}", bundle.clash_port)),
             })
         })
     }
@@ -642,6 +686,10 @@ impl CoreAdapter for SingBoxAdapter {
         })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,
@@ -661,7 +709,7 @@ impl CoreAdapter for SingBoxAdapter {
             if let Some(pid) = handle.pid
                 && let Some(proc_handle) = self.processes.remove(pid)
             {
-                proc_handle.terminate()?;
+                proc_handle.terminate().await?;
             }
             Ok(())
         })

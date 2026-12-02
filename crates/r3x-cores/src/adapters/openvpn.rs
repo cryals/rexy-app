@@ -1,6 +1,7 @@
 use super::common::{
-    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats, resolve_manifest,
-    restrict_secret_file, spawn_process_with_args, stop_process_handle, validate_basic_endpoint,
+    check_health_with_optional_endpoint, cleanup_runtime_dir, collect_pid_stats,
+    ensure_private_dir, is_process_alive, reject_control_chars, resolve_manifest,
+    spawn_process_with_args, stop_process_handle, validate_basic_endpoint, write_secret_file,
 };
 use crate::supervisor::ProcessRegistry;
 use parking_lot::RwLock;
@@ -37,10 +38,123 @@ impl OpenVpnAdapter {
         *self.binary_path.write() = path;
     }
 
+    fn sanitize_ovpn_raw(raw_ovpn: &str) -> Result<String, R3xError> {
+        const ALLOWED: &[&str] = &[
+            "client",
+            "dev",
+            "proto",
+            "remote",
+            "resolv-retry",
+            "nobind",
+            "persist-key",
+            "persist-tun",
+            "cipher",
+            "data-ciphers",
+            "data-ciphers-fallback",
+            "auth",
+            "verb",
+            "remote-cert-tls",
+            "key-direction",
+            "compress",
+            "comp-lzo",
+            "tls-client",
+            "reneg-sec",
+            "sndbuf",
+            "rcvbuf",
+            "mute",
+            "auth-nocache",
+            "redirect-gateway",
+            "dhcp-option",
+            "pull",
+            "nobind",
+            "float",
+            "explicit-exit-notify",
+            "mtu-disc",
+            "tun-mtu",
+            "mssfix",
+            "fragment",
+            "verify-x509-name",
+            "tls-version-min",
+            "tls-cipher",
+        ];
+        const INLINE_BLOCKS: &[&str] = &[
+            "ca",
+            "cert",
+            "key",
+            "tls-auth",
+            "tls-crypt",
+            "tls-crypt-v2",
+            "extra-certs",
+        ];
+
+        let mut clean_lines = Vec::new();
+        let mut active_block: Option<&str> = None;
+        for line in raw_ovpn.lines() {
+            let trimmed = line.trim();
+            if trimmed.contains('\0') {
+                return Err(R3xError::SecurityViolation(
+                    "OpenVPN config contains NUL byte".to_owned(),
+                ));
+            }
+            if let Some(block) = active_block {
+                let end_tag = format!("</{block}>");
+                if trimmed == end_tag {
+                    active_block = None;
+                }
+                clean_lines.push(trimmed.to_owned());
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if let Some(tag) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+                let lower = tag.to_ascii_lowercase();
+                if let Some(&allowed_blk) = INLINE_BLOCKS.iter().find(|&&b| b == lower) {
+                    active_block = Some(allowed_blk);
+                    clean_lines.push(format!("<{allowed_blk}>"));
+                    continue;
+                }
+                return Err(R3xError::SecurityViolation(format!(
+                    "OpenVPN inline block '<{tag}>' is not permitted"
+                )));
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(directive) = parts.next() else {
+                continue;
+            };
+            let dir_lower = directive.to_ascii_lowercase();
+            if dir_lower == "auth-user-pass" {
+                if parts.next().is_some() {
+                    return Err(R3xError::SecurityViolation(
+                        "OpenVPN auth-user-pass cannot reference local paths".to_owned(),
+                    ));
+                }
+                clean_lines.push("auth-user-pass".to_owned());
+                continue;
+            }
+            if !ALLOWED.contains(&dir_lower.as_str()) {
+                return Err(R3xError::SecurityViolation(format!(
+                    "OpenVPN directive '{directive}' is not permitted in R3X"
+                )));
+            }
+            clean_lines.push(trimmed.to_owned());
+        }
+        if active_block.is_some() {
+            return Err(R3xError::Validation(
+                "unterminated inline block in OpenVPN configuration".to_owned(),
+            ));
+        }
+        clean_lines.push(String::new());
+        Ok(clean_lines.join("\n"))
+    }
+
     fn render_ovpn(ctx: &CoreConfigContext) -> Result<(String, Option<String>), R3xError> {
         let p = &ctx.profile;
+        reject_control_chars("OpenVPN host", &p.endpoint.host)?;
         let auth_file_contents = match (&p.auth.username, &p.auth.inline_secret) {
             (Some(u), Some(s)) if !u.trim().is_empty() && !s.is_empty() => {
+                reject_control_chars("OpenVPN username", u)?;
+                reject_control_chars("OpenVPN password", s.expose())?;
                 Some(format!("{u}\n{}\n", s.expose()))
             }
             _ => None,
@@ -49,7 +163,11 @@ impl OpenVpnAdapter {
         if let Some(raw_ovpn) = p.options.raw_extra.get("ovpn_raw")
             && !raw_ovpn.trim().is_empty()
         {
-            return Ok((raw_ovpn.clone(), auth_file_contents));
+            let mut sanitized = Self::sanitize_ovpn_raw(raw_ovpn)?;
+            if auth_file_contents.is_some() && !sanitized.contains("auth-user-pass auth.txt") {
+                sanitized.push_str("auth-user-pass auth.txt\n");
+            }
+            return Ok((sanitized, auth_file_contents));
         }
 
         let proto = match p.protocol.protocol_type {
@@ -57,11 +175,12 @@ impl OpenVpnAdapter {
             _ => "udp",
         };
         let cipher = p.protocol.cipher.as_deref().unwrap_or("AES-256-GCM");
+        reject_control_chars("OpenVPN cipher", cipher)?;
         let mut lines = vec![
             "client".to_owned(),
             "dev tun".to_owned(),
             format!("proto {proto}"),
-            format!("remote {} {}", p.endpoint.host, p.endpoint.port),
+            format!("remote {} {}", p.endpoint.host.trim(), p.endpoint.port),
             "resolv-retry infinite".to_owned(),
             "nobind".to_owned(),
             "persist-key".to_owned(),
@@ -121,15 +240,14 @@ impl CoreAdapter for OpenVpnAdapter {
     ) -> BoxFuture<'a, Result<GeneratedCoreConfig, R3xError>> {
         Box::pin(async move {
             self.validate_profile(&ctx.profile)?;
-            fs::create_dir_all(&ctx.work_dir)?;
+            ensure_private_dir(&ctx.work_dir)?;
             let (ovpn, auth_opt) = Self::render_ovpn(ctx)?;
             if let Some(auth_txt) = auth_opt {
                 let auth_path = ctx.work_dir.join("auth.txt");
-                fs::write(&auth_path, auth_txt)?;
-                restrict_secret_file(&auth_path)?;
+                write_secret_file(&auth_path, auth_txt)?;
             }
             let config_path = ctx.work_dir.join("client.ovpn");
-            fs::write(&config_path, &ovpn)?;
+            write_secret_file(&config_path, &ovpn)?;
             Ok(GeneratedCoreConfig {
                 core_id: CoreId::OpenVpn,
                 config_path,
@@ -185,6 +303,10 @@ impl CoreAdapter for OpenVpnAdapter {
         })
     }
 
+    fn is_process_alive(&self, handle: &RunningCoreHandle) -> Option<bool> {
+        is_process_alive(&self.processes, handle)
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,
@@ -193,7 +315,7 @@ impl CoreAdapter for OpenVpnAdapter {
     }
 
     fn stop<'a>(&'a self, handle: RunningCoreHandle) -> BoxFuture<'a, Result<(), R3xError>> {
-        Box::pin(async move { stop_process_handle(&self.processes, handle) })
+        Box::pin(async move { stop_process_handle(&self.processes, handle).await })
     }
 
     fn cleanup<'a>(&'a self, work_dir: &'a Path) -> BoxFuture<'a, Result<(), R3xError>> {

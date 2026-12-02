@@ -13,13 +13,16 @@ use zip::write::SimpleFileOptions;
 
 #[test]
 fn redacts_uris_json_ini_and_diagnostics() {
-    let raw = r#"connecting vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=secretPubKey&sid=abcd#Node {"password":"mySecretPassword","token":"tok123"} PrivateKey = myWgPrivKey Authorization: Bearer abcdef123456"#;
+    let raw = r#"connecting vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=secretPubKey&sid=abcd#Node {"password":"mySecretPassword","token":"tok123","id":"uuid-hidden"} PrivateKey = myWgPrivKey Authorization: Bearer abcdef123456 vmess://eyJhZGQiOiIxOTguNTEuMTAwLjEifQ==" --password supersecret"#;
     let redacted = Redactor::redact_str(raw);
     assert!(!redacted.contains("11111111-2222-3333-4444-555555555555"));
     assert!(!redacted.contains("secretPubKey"));
     assert!(!redacted.contains("mySecretPassword"));
     assert!(!redacted.contains("tok123"));
+    assert!(!redacted.contains("uuid-hidden"));
     assert!(!redacted.contains("abcdef123456"));
+    assert!(!redacted.contains("eyJhZGQiOiIxOTguNTEuMTAwLjEifQ"));
+    assert!(!redacted.contains("supersecret"));
     assert!(redacted.contains("[REDACTED]"));
 
     let report = DiagnosticReport {
@@ -98,6 +101,10 @@ fn sha256_integrity_and_encrypted_backup_roundtrip() {
 #[test]
 fn subscription_url_validation_blocks_dangerous_schemes() {
     assert!(validate_remote_subscription_url("https://example.com/sub").is_ok());
+    assert!(validate_remote_subscription_url("http://example.com/sub").is_err());
+    assert!(validate_remote_subscription_url("https://127.0.0.1/sub").is_err());
+    assert!(validate_remote_subscription_url("https://localhost/sub").is_err());
+    assert!(validate_remote_subscription_url("https://169.254.169.254/latest").is_err());
     assert!(validate_remote_subscription_url("file:///etc/passwd").is_err());
     assert!(validate_remote_subscription_url("javascript:alert(1)").is_err());
 }

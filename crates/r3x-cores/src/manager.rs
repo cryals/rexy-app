@@ -1,5 +1,6 @@
 use crate::manifests::find_manifest;
 use flate2::read::GzDecoder;
+use parking_lot::RwLock;
 use r3x_domain::{CoreId, CoreInstallState, R3xError};
 use r3x_security::{
     ArchiveLimits, compute_sha256_file, extract_targz_safely, extract_zip_safely,
@@ -12,6 +13,32 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+const MAX_LOCAL_CORE_BYTES: u64 = 150 * 1024 * 1024;
+
+struct TempDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(ref dir) = self.path
+            && dir.exists()
+        {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCoreRecord {
@@ -31,6 +58,7 @@ pub struct CoreManager {
     db: Option<Arc<R3xDatabase>>,
     native_lib_dir: Option<PathBuf>,
     bundled_dir: Option<PathBuf>,
+    installed_cache: RwLock<Option<HashMap<CoreId, ActiveCoreRecord>>>,
 }
 
 impl CoreManager {
@@ -41,38 +69,63 @@ impl CoreManager {
             db,
             native_lib_dir: None,
             bundled_dir: None,
+            installed_cache: RwLock::new(None),
         }
     }
 
     #[must_use]
     pub fn with_native_lib_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.native_lib_dir = dir;
+        *self.installed_cache.write() = None;
         self
     }
 
     #[must_use]
     pub fn with_bundled_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.bundled_dir = dir;
+        *self.installed_cache.write() = None;
         self
+    }
+
+    pub fn invalidate_cache(&self) {
+        *self.installed_cache.write() = None;
+    }
+
+    #[must_use]
+    pub fn geo_assets_dir(&self) -> PathBuf {
+        self.cores_dir.join("geo")
+    }
+
+    #[must_use]
+    pub fn has_geo_assets(&self) -> bool {
+        let dir = self.geo_assets_dir();
+        dir.join("geoip.dat").is_file() && dir.join("geosite.dat").is_file()
     }
 
     #[must_use]
     pub fn discover_default_bundled_dir() -> Option<PathBuf> {
-        let dir = std::env::var_os("R3X_BUNDLED_CORES_DIR")
+        std::env::var_os("R3X_BUNDLED_CORES_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|p| p.join("cores")))
-                    .filter(|p| p.is_dir())
-            });
+            .or_else(Self::discover_default_bundled_dir_strict)
+    }
+
+    /// Strict discovery ignoring `R3X_BUNDLED_CORES_DIR` for privileged/daemon contexts.
+    #[must_use]
+    pub fn discover_default_bundled_dir_strict() -> Option<PathBuf> {
+        let discovered = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("cores")))
+            .filter(|p| p.is_dir());
         #[cfg(target_os = "linux")]
-        let dir = dir.or_else(|| {
-            let sys_cores = PathBuf::from("/usr/share/r3x/cores");
-            sys_cores.is_dir().then_some(sys_cores)
-        });
-        dir
+        {
+            discovered.or_else(|| {
+                let sys_cores = PathBuf::from("/usr/share/r3x/cores");
+                sys_cores.is_dir().then_some(sys_cores)
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        discovered
     }
 
     #[must_use]
@@ -165,6 +218,72 @@ impl CoreManager {
         self.install_extracted_or_raw(core_id, version, source_path, false)
     }
 
+    fn ensure_private_dir(dir: &Path) -> Result<(), R3xError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(dir)?;
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_path_within_cores_dir(&self, path: &Path) -> Result<PathBuf, R3xError> {
+        let canonical_root = fs::canonicalize(&self.cores_dir).map_err(|_| {
+            R3xError::SecurityViolation(
+                "cores directory missing during containment check".to_owned(),
+            )
+        })?;
+        let canonical_bin = fs::canonicalize(path).map_err(|_| {
+            R3xError::SecurityViolation(format!(
+                "core binary path cannot be canonicalized: {}",
+                path.display()
+            ))
+        })?;
+        if !canonical_bin.starts_with(&canonical_root) {
+            return Err(R3xError::SecurityViolation(format!(
+                "core binary path {} escapes managed cores directory {}",
+                canonical_bin.display(),
+                canonical_root.display()
+            )));
+        }
+        Ok(canonical_bin)
+    }
+
+    fn prune_superseded_versions(
+        &self,
+        core_id: CoreId,
+        current_ver: &str,
+        previous_ver: Option<&str>,
+    ) {
+        let root = self.core_root(core_id);
+        let Ok(entries) = fs::read_dir(&root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "_staging"
+                || name == current_ver
+                || previous_ver.is_some_and(|prev| prev == name)
+            {
+                continue;
+            }
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+
     fn install_extracted_or_raw(
         &self,
         core_id: CoreId,
@@ -178,13 +297,22 @@ impl CoreManager {
                 source_path.display()
             )));
         }
+        let meta = fs::metadata(source_path)?;
+        if meta.len() > MAX_LOCAL_CORE_BYTES {
+            return Err(R3xError::SecurityViolation(format!(
+                "core file '{}' size {} exceeds 150 MB limit",
+                source_path.display(),
+                meta.len()
+            )));
+        }
 
         let safe_ver = sanitize_filename(version);
         let install_dir = self.core_root(core_id).join(&safe_ver);
         if install_dir.exists() {
             fs::remove_dir_all(&install_dir)?;
         }
-        fs::create_dir_all(&install_dir)?;
+        Self::ensure_private_dir(&install_dir)?;
+        let mut guard = TempDirGuard::new(install_dir.clone());
 
         let file_name = source_path
             .file_name()
@@ -251,11 +379,15 @@ impl CoreManager {
         }
 
         let bin_sha256 = compute_sha256_file(&binary_path)?;
-        let prev = self.load_active_record(core_id).ok().flatten();
+        let prev = self
+            .load_active_record(core_id)
+            .ok()
+            .flatten()
+            .filter(|p| p.version != safe_ver);
 
         let record = ActiveCoreRecord {
             core_id,
-            version: safe_ver,
+            version: safe_ver.clone(),
             binary_path: binary_path.clone(),
             sha256: bin_sha256.clone(),
             is_bundled: false,
@@ -265,6 +397,9 @@ impl CoreManager {
         };
 
         self.save_active_record(&record)?;
+        guard.disarm();
+        self.prune_superseded_versions(core_id, &safe_ver, record.previous_version.as_deref());
+        self.invalidate_cache();
         self.persist_state_to_db(core_id, &record, &bin_sha256);
         Ok(record)
     }
@@ -309,7 +444,10 @@ impl CoreManager {
         if let Some(found) = candidate {
             let normalized = install_dir.join(expected_bin);
             if found != normalized {
-                fs::copy(&found, &normalized)?;
+                if fs::rename(&found, &normalized).is_err() {
+                    fs::copy(&found, &normalized)?;
+                    let _ = fs::remove_file(&found);
+                }
                 return Ok(normalized);
             }
             return Ok(found);
@@ -338,6 +476,7 @@ impl CoreManager {
             }
         };
 
+        self.ensure_path_within_cores_dir(&prev_bin)?;
         verify_sha256_file(&prev_bin, &prev_sha)?;
         let rolled = ActiveCoreRecord {
             core_id,
@@ -350,6 +489,7 @@ impl CoreManager {
             previous_sha256: Some(current.sha256),
         };
         self.save_active_record(&rolled)?;
+        self.invalidate_cache();
         self.persist_state_to_db(core_id, &rolled, &prev_sha);
         Ok(rolled)
     }
@@ -359,6 +499,7 @@ impl CoreManager {
         if root.exists() {
             fs::remove_dir_all(&root)?;
         }
+        self.invalidate_cache();
         if let Some(ref db) = self.db
             && let Some(manifest) = find_manifest(core_id)
         {
@@ -378,9 +519,7 @@ impl CoreManager {
         }
 
         for candidate in candidates {
-            if candidate.is_file()
-                && let Ok(sha256) = compute_sha256_file(&candidate)
-            {
+            if candidate.is_file() {
                 let version = find_manifest(core_id)
                     .map(|m| m.version)
                     .unwrap_or_else(|| "bundled".to_owned());
@@ -388,7 +527,8 @@ impl CoreManager {
                     core_id,
                     version,
                     binary_path: candidate,
-                    sha256,
+                    // Skip synchronous full-binary SHA-256 hashing on OS/package-verified bundled cores (OPT-01).
+                    sha256: String::new(),
                     is_bundled: true,
                     previous_version: None,
                     previous_binary_path: None,
@@ -407,6 +547,7 @@ impl CoreManager {
                     rec.binary_path.display()
                 )));
             }
+            self.ensure_path_within_cores_dir(&rec.binary_path)?;
             verify_sha256_file(&rec.binary_path, &rec.sha256)?;
             return Ok(rec.binary_path);
         }
@@ -418,6 +559,9 @@ impl CoreManager {
 
     #[must_use]
     pub fn discover_installed(&self) -> HashMap<CoreId, ActiveCoreRecord> {
+        if let Some(cached) = self.installed_cache.read().as_ref() {
+            return cached.clone();
+        }
         let mut out = HashMap::new();
         for core_id in [
             CoreId::Xray,
@@ -436,6 +580,7 @@ impl CoreManager {
             CoreId::Tor,
         ] {
             if let Ok(Some(rec)) = self.load_active_record(core_id)
+                && self.ensure_path_within_cores_dir(&rec.binary_path).is_ok()
                 && verify_sha256_file(&rec.binary_path, &rec.sha256).is_ok()
             {
                 out.insert(core_id, rec);
@@ -446,6 +591,7 @@ impl CoreManager {
                 out.insert(core_id, bundled);
             }
         }
+        *self.installed_cache.write() = Some(out.clone());
         out
     }
 
@@ -463,11 +609,25 @@ impl CoreManager {
     fn save_active_record(&self, rec: &ActiveCoreRecord) -> Result<(), R3xError> {
         let path = self.active_record_path(rec.core_id);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            Self::ensure_private_dir(parent)?;
         }
         let raw = serde_json::to_string_pretty(rec)
             .map_err(|e| R3xError::Storage(format!("serialize active record: {e}")))?;
-        fs::write(&path, raw)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut f = opts.open(&path)?;
+        f.write_all(raw.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 

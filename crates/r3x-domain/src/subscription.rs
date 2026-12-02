@@ -70,3 +70,24 @@ pub struct Subscription {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+impl Subscription {
+    #[must_use]
+    pub fn redacted_summary(&self) -> Self {
+        let mut out = self.clone();
+        if let SubscriptionImportSource::RemoteUrl { ref mut url } = out.source
+            && let Some(scheme_host) = url.split_once("://").map(|(s, r)| {
+                let host_end = r.find(['/', '?', '#']).unwrap_or(r.len());
+                format!("{s}://{}", &r[..host_end])
+            })
+        {
+            let masked_host = if let Some((_creds, after_at)) = scheme_host.split_once('@') {
+                format!("https://[REDACTED]@{after_at}")
+            } else {
+                scheme_host
+            };
+            *url = format!("{masked_host}/[REDACTED]");
+        }
+        out
+    }
+}

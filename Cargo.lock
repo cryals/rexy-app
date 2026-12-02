@@ -4657,6 +4657,7 @@ dependencies = [
  "i-slint-backend-testing",
  "ipnet",
  "jni 0.21.1",
+ "libc",
  "parking_lot 0.13.0",
  "r3x-cores",
  "r3x-diagnostics",
@@ -4674,8 +4675,10 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "winresource",
 ]
@@ -4807,6 +4810,7 @@ name = "r3x-ipc"
 version = "1.2.0"
 dependencies = [
  "interprocess",
+ "libc",
  "r3x-domain",
  "r3x-security",
  "serde",
@@ -4868,6 +4872,7 @@ dependencies = [
  "chrono",
  "flate2",
  "hex",
+ "libc",
  "proptest",
  "r3x-domain",
  "rand",
@@ -4886,12 +4891,15 @@ dependencies = [
 name = "r3x-storage"
 version = "1.2.0"
 dependencies = [
+ "base64",
+ "chacha20poly1305",
  "chrono",
  "directories",
  "keyring",
  "parking_lot 0.13.0",
  "r3x-domain",
  "r3x-security",
+ "rand",
  "rusqlite",
  "serde",
  "serde_json",

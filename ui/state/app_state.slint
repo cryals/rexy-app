@@ -31,6 +31,8 @@ export struct ProfileRow {
     latency_ms: int,
     is_favorite: bool,
     is_selected: bool,
+    allow_insecure: bool,
+    latency_tier: int, // 0=unknown, 1=fast (green), 2=medium (amber), 3=slow/unreachable (red)
     core_hint: string,
     subscription_id: string,
 }
@@ -105,9 +107,16 @@ export global R3xAppState {
     in-out property <int> current_nav: 0;
     in-out property <bool> drawer_collapsed: false;
     in-out property <string> app_version: "v1.2.0";
+    in-out property <bool> is_android: false;
     in-out property <length> safe_area_top: 0px;
     in-out property <length> safe_area_bottom: 0px;
     in-out property <length> ime_bottom: 0px;
+
+    // Background provisioning & pause state
+    in-out property <bool> vpn_paused: false;
+    in-out property <bool> provisioning_active: false;
+    in-out property <float> provisioning_progress: 0.0;
+    in-out property <string> provisioning_label: "";
 
     // Onboarding & Startup Core Selection (0=Auto, 1=Xray, 2=sing-box, 3=Mihomo)
     in-out property <bool> show_onboarding: false;
@@ -203,6 +212,8 @@ export global R3xAppState {
     in-out property <[ProfileRow]> profiles: [];
     in-out property <string> server_search_query: "";
     in-out property <bool> server_filter_favorites: false;
+    in-out property <string> server_protocol_filter: "";
+    in-out property <[string]> available_protocols: [];
     in-out property <string> exported_uri_preview: "";
 
     // Routing & DNS
@@ -261,6 +272,7 @@ export global R3xAppState {
     };
     in-out property <string> global_core_pref_label: "Auto (Smart Core Selector)";
     in-out property <bool> core_install_busy: false;
+    in-out property <float> core_install_progress: 0.0;
     in-out property <string> core_install_status: "";
 
     // Settings
@@ -273,6 +285,7 @@ export global R3xAppState {
     in-out property <bool> ipv6_enabled: false;
     in-out property <bool> auto_reconnect: true;
     in-out property <bool> kill_switch: false;
+    in-out property <bool> qs_tile_show_server: false;
     in-out property <bool> minimize_to_tray: true;
     in-out property <bool> auto_start_on_boot: false;
     in-out property <bool> connect_on_launch: false;
@@ -299,6 +312,8 @@ export global R3xAppState {
 
     // Home & connection actions
     callback hero_action_clicked();
+    callback pause_resume_clicked();
+    callback smart_paste_clicked();
     callback mode_selected(index: int, id: string);
     callback open_server_selector();
     callback test_latency_clicked();
@@ -324,6 +339,7 @@ export global R3xAppState {
     callback test_all_latencies();
     callback export_profile_uri(id: string);
     callback set_server_filter(query: string, favorites_only: bool);
+    callback set_protocol_filter(proto: string);
 
     // Routing & DNS
     callback submit_add_rule(name: string, type_idx: int, value: string, action_idx: int);
@@ -370,6 +386,8 @@ export global R3xAppState {
     callback toggle_setting(key: string, enabled: bool);
     callback recover_network_clicked();
     callback rerun_onboarding();
+    callback add_qs_tile_clicked();
+    callback toggle_qs_tile_privacy(show: bool);
     callback submit_backup_export(passphrase: string);
     callback submit_backup_restore(path: string, passphrase: string);
 }

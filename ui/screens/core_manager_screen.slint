@@ -207,7 +207,7 @@ export component CoreManagerScreen {
             }
         }
 
-        if R3xAppState.core_install_busy || R3xAppState.core_install_status != "" : ExpressiveCard {
+        if R3xAppState.core_install_busy || R3xAppState.core_install_status != "" || R3xAppState.provisioning_active : ExpressiveCard {
             tier: SurfaceTier.low;
             corner_radius: R3xMetrics.radius_xl;
             content_padding: R3xMetrics.space_md;
@@ -222,19 +222,40 @@ export component CoreManagerScreen {
                     alignment: space_between;
                     MaterialText {
                         horizontal_stretch: 1;
-                        text: R3xAppState.core_install_status;
+                        text: R3xAppState.core_install_status != ""
+                            ? R3xAppState.core_install_status
+                            : R3xAppState.provisioning_label;
                         style: R3xTypography.body_md;
                         color: R3xPalette.on_surface;
                         wrap: word_wrap;
                     }
-                    if R3xAppState.core_install_busy : StatusPill {
+                    if R3xAppState.core_install_busy || R3xAppState.provisioning_active : StatusPill {
                         label: R3xI18n.t("cores.downloading");
                         tone: StatusTone.primary;
                     }
                 }
                 if R3xAppState.core_install_busy : LinearProgressIndicator {
-                    indeterminate: true;
+                    indeterminate: R3xAppState.core_install_progress <= 0.0;
+                    progress: R3xAppState.core_install_progress;
                 }
+                if !R3xAppState.core_install_busy && R3xAppState.provisioning_active : LinearProgressIndicator {
+                    indeterminate: R3xAppState.provisioning_progress <= 0.0;
+                    progress: R3xAppState.provisioning_progress;
+                }
+            }
+        }
+
+        if R3xAppState.is_android : ExpressiveCard {
+            tier: SurfaceTier.lowest;
+            outlined: true;
+            corner_radius: R3xMetrics.radius_xl;
+            content_padding: R3xMetrics.space_md;
+
+            MaterialText {
+                text: R3xI18n.t("cores.android_selinux_note");
+                style: R3xTypography.body_sm;
+                color: R3xPalette.on_surface_variant;
+                wrap: word_wrap;
             }
         }
 

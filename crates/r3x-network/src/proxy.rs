@@ -157,17 +157,17 @@ impl SystemProxyBackend for LinuxSystemProxyBackend {
                     .to_owned(),
             ));
         }
-        let out = std::process::Command::new("gsettings")
+        let out = std::process::Command::new(gsettings_binary())
             .args(["get", "org.gnome.system.proxy", "mode"])
             .output()
             .map_err(|e| R3xError::UnsupportedPlatform(format!("gsettings unavailable: {e}")))?;
         let mode_str = String::from_utf8_lossy(&out.stdout);
         let enabled = mode_str.contains("manual");
-        let host_out = std::process::Command::new("gsettings")
+        let host_out = std::process::Command::new(gsettings_binary())
             .args(["get", "org.gnome.system.proxy.http", "host"])
             .output()
             .ok();
-        let port_out = std::process::Command::new("gsettings")
+        let port_out = std::process::Command::new(gsettings_binary())
             .args(["get", "org.gnome.system.proxy.http", "port"])
             .output()
             .ok();
@@ -204,11 +204,13 @@ impl SystemProxyBackend for LinuxSystemProxyBackend {
         if snapshot.enabled {
             let server = snapshot.server.as_deref().unwrap_or("127.0.0.1:10808");
             let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "10808"));
+            let (clean_host, clean_port) = validate_gsettings_proxy_target(host, port)?;
+            let port_str = clean_port.to_string();
             run_gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])?;
-            run_gsettings(&["set", "org.gnome.system.proxy.http", "host", host])?;
-            run_gsettings(&["set", "org.gnome.system.proxy.http", "port", port])?;
-            run_gsettings(&["set", "org.gnome.system.proxy.https", "host", host])?;
-            run_gsettings(&["set", "org.gnome.system.proxy.https", "port", port])?;
+            run_gsettings(&["set", "org.gnome.system.proxy.http", "host", clean_host])?;
+            run_gsettings(&["set", "org.gnome.system.proxy.http", "port", &port_str])?;
+            run_gsettings(&["set", "org.gnome.system.proxy.https", "host", clean_host])?;
+            run_gsettings(&["set", "org.gnome.system.proxy.https", "port", &port_str])?;
         } else {
             run_gsettings(&["set", "org.gnome.system.proxy", "mode", "none"])?;
         }
@@ -217,8 +219,52 @@ impl SystemProxyBackend for LinuxSystemProxyBackend {
 }
 
 #[cfg(target_os = "linux")]
+fn gsettings_binary() -> &'static str {
+    if std::path::Path::new("/usr/bin/gsettings").is_file() {
+        "/usr/bin/gsettings"
+    } else if std::path::Path::new("/bin/gsettings").is_file() {
+        "/bin/gsettings"
+    } else {
+        "/usr/bin/gsettings"
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_gsettings_proxy_target<'a>(
+    host: &'a str,
+    port: &str,
+) -> Result<(&'a str, u16), R3xError> {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 253
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(R3xError::Validation(
+            "invalid proxy host for gsettings".to_owned(),
+        ));
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_err()
+        && !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err(R3xError::Validation(
+            "proxy host contains disallowed characters for gsettings".to_owned(),
+        ));
+    }
+    let parsed_port: u16 = port
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| R3xError::Validation("invalid proxy port for gsettings".to_owned()))?;
+    Ok((trimmed, parsed_port))
+}
+
+#[cfg(target_os = "linux")]
 fn run_gsettings(args: &[&str]) -> Result<(), R3xError> {
-    let status = std::process::Command::new("gsettings")
+    let status = std::process::Command::new(gsettings_binary())
         .args(args)
         .status()
         .map_err(|e| R3xError::UnsupportedPlatform(format!("failed running gsettings: {e}")))?;

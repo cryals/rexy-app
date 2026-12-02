@@ -67,6 +67,34 @@ struct ActiveRuntime {
     watcher_task: Option<JoinHandle<()>>,
 }
 
+impl Drop for ActiveRuntime {
+    fn drop(&mut self) {
+        self.watcher_cancel.cancel();
+        if let Some(task) = self.watcher_task.take() {
+            task.abort();
+        }
+        if self.work_dir.exists() {
+            let _ = std::fs::remove_dir_all(&self.work_dir);
+        }
+    }
+}
+
+fn ensure_private_runtime_dir(dir: &std::path::Path) -> Result<(), R3xError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 struct EngineStateInner {
     connection_state: ConnectionState,
     active: Option<ActiveRuntime>,
@@ -257,15 +285,26 @@ impl R3xEngine {
             }
         };
 
-        let adapter = adapters
-            .into_iter()
-            .find(|a| a.id() == selection.core_id)
-            .ok_or_else(|| R3xError::CoreNotInstalled(selection.core_id.to_string()))?;
+        let adapter = match adapters.into_iter().find(|a| a.id() == selection.core_id) {
+            Some(a) => a,
+            None => {
+                let err = R3xError::CoreNotInstalled(selection.core_id.to_string());
+                self.fail_to_error(&err);
+                return Err(err);
+            }
+        };
 
         let cfg_snapshot = self.config.read().clone();
+        if let Err(err) = ensure_private_runtime_dir(&cfg_snapshot.work_root) {
+            self.fail_to_error(&err);
+            return Err(err);
+        }
         let session_id = Uuid::new_v4();
         let work_dir = cfg_snapshot.work_root.join(session_id.to_string());
-        std::fs::create_dir_all(&work_dir)?;
+        if let Err(err) = ensure_private_runtime_dir(&work_dir) {
+            self.fail_to_error(&err);
+            return Err(err);
+        }
 
         let ctx = CoreConfigContext {
             profile: req.profile.clone(),
@@ -395,7 +434,11 @@ impl R3xEngine {
             watcher_task: Some(watcher_task),
         });
 
-        self.transition(ConnectionState::Connected, Some(session.clone()))?;
+        if let Err(err) = self.transition(ConnectionState::Connected, Some(session.clone())) {
+            self.cleanup_active_runtime().await;
+            self.fail_to_error(&err);
+            return Err(err);
+        }
         self.logs.record(
             LogCategory::Connection,
             LogLevel::Info,
@@ -416,7 +459,7 @@ impl R3xEngine {
     ) -> JoinHandle<()> {
         let engine = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            let mut interval = tokio::time::interval(Duration::from_millis(2000));
             interval.tick().await;
             loop {
                 tokio::select! {
@@ -426,33 +469,37 @@ impl R3xEngine {
                         if !matches!(eng.connection_state(), ConnectionState::Connected) {
                             break;
                         }
-                        let health = adapter.health_check(&handle).await;
-                        match health {
-                            Ok(h) if h.is_ready() => {
-                                if let Ok(stats) = adapter.collect_stats(&handle).await {
-                                    let mut guard = eng.state.write();
-                                    guard.telemetry.down_bps = stats.down_bps;
-                                    guard.telemetry.up_bps = stats.up_bps;
-                                    guard.telemetry.total_down_bytes = stats.total_down_bytes;
-                                    guard.telemetry.total_up_bytes = stats.total_up_bytes;
-                                    guard.telemetry.core_cpu_pct = stats.core_cpu_pct;
-                                    guard.telemetry.core_rss_bytes = stats.core_rss_bytes;
-                                    guard.telemetry.active_connections = Some(stats.active_connections.len());
-                                    let snap = guard.telemetry.clone();
-                                    drop(guard);
-                                    let _ = eng.events_tx.send(EngineEvent::TelemetryUpdated { snapshot: snap });
-                                }
+                        let alive = match adapter.is_process_alive(&handle) {
+                            Some(true) => true,
+                            Some(false) => false,
+                            None => matches!(adapter.health_check(&handle).await, Ok(h) if h.is_ready()),
+                        };
+                        if alive {
+                            if let Ok(stats) = adapter.collect_stats(&handle).await {
+                                let mut guard = eng.state.write();
+                                guard.telemetry.down_bps = stats.down_bps;
+                                guard.telemetry.up_bps = stats.up_bps;
+                                guard.telemetry.total_down_bytes = stats.total_down_bytes;
+                                guard.telemetry.total_up_bytes = stats.total_up_bytes;
+                                guard.telemetry.core_cpu_pct = stats.core_cpu_pct;
+                                guard.telemetry.core_rss_bytes = stats.core_rss_bytes;
+                                guard.telemetry.active_connections = Some(stats.active_connections.len());
+                                let snap = guard.telemetry.clone();
+                                drop(guard);
+                                let _ = eng.events_tx.send(EngineEvent::TelemetryUpdated { snapshot: snap });
                             }
-                            _ => {
-                                eng.logs.record(
-                                    LogCategory::Core,
-                                    LogLevel::Error,
-                                    adapter.id().display_name(),
-                                    "Core process health check failed while connected",
-                                );
-                                eng.handle_unexpected_drop().await;
-                                break;
-                            }
+                        } else {
+                            eng.logs.record(
+                                LogCategory::Core,
+                                LogLevel::Error,
+                                adapter.id().display_name(),
+                                "Core process exited unexpectedly while connected",
+                            );
+                            let eng_drop = Arc::clone(&eng);
+                            tokio::spawn(async move {
+                                eng_drop.handle_unexpected_drop().await;
+                            });
+                            break;
                         }
                     }
                 }
@@ -489,8 +536,15 @@ impl R3xEngine {
             return;
         }
 
+        let reconnect_cancel = CancellationToken::new();
+        self.state.write().in_flight_cancel = Some(reconnect_cancel.clone());
+
         if let Some(req) = prev_req {
             for attempt in 1..=max_attempts {
+                if reconnect_cancel.is_cancelled() {
+                    self.state.write().in_flight_cancel = None;
+                    return;
+                }
                 {
                     let mut guard = self.state.write();
                     guard.telemetry.reconnect_count =
@@ -498,22 +552,35 @@ impl R3xEngine {
                     guard.connection_state = ConnectionState::Reconnecting { attempt };
                 }
                 let backoff = Duration::from_millis(50 * u64::from(attempt));
-                tokio::time::sleep(backoff).await;
-
-                if let Ok(_guard) = self.transition_lock.try_lock() {
-                    let cancel = CancellationToken::new();
-                    if self.connect_inner(req.clone(), cancel).await.is_ok() {
+                tokio::select! {
+                    () = reconnect_cancel.cancelled() => {
+                        self.state.write().in_flight_cancel = None;
                         return;
                     }
+                    () = tokio::time::sleep(backoff) => {}
+                }
+
+                if let Ok(_guard) = self.transition_lock.try_lock()
+                    && self
+                        .connect_inner(req.clone(), reconnect_cancel.clone())
+                        .await
+                        .is_ok()
+                {
+                    self.state.write().in_flight_cancel = None;
+                    return;
                 }
             }
         }
 
-        let err = R3xError::CoreProcessFailed {
-            core: "active".to_owned(),
-            reason: "automatic reconnect attempts exhausted".to_owned(),
-        };
-        self.fail_to_error(&err);
+        let was_cancelled = reconnect_cancel.is_cancelled();
+        self.state.write().in_flight_cancel = None;
+        if !was_cancelled {
+            let err = R3xError::CoreProcessFailed {
+                core: "active".to_owned(),
+                reason: "automatic reconnect attempts exhausted".to_owned(),
+            };
+            self.fail_to_error(&err);
+        }
     }
 
     async fn cleanup_active_runtime(&self) {
@@ -523,7 +590,7 @@ impl R3xEngine {
             if let Some(task) = runtime.watcher_task.take() {
                 task.abort();
             }
-            let _ = runtime.adapter.stop(runtime.handle).await;
+            let _ = runtime.adapter.stop(runtime.handle.clone()).await;
             let _ = runtime.adapter.cleanup(&runtime.work_dir).await;
         }
     }

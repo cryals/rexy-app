@@ -66,7 +66,18 @@ impl AppPaths {
             &self.cores_dir,
             &self.backups_dir,
         ] {
-            fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                let mut builder = fs::DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                builder.create(dir)?;
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir_all(dir)?;
+            }
         }
         Ok(())
     }

@@ -22,9 +22,11 @@ pub use specialized::{
 pub use wireguard::{AmneziaWgAdapter, WireGuardAdapter};
 pub use xray::XrayAdapter;
 
-use crate::manager::CoreManager;
+use crate::manager::{ActiveCoreRecord, CoreManager};
 use r3x_domain::CoreId;
 use r3x_engine::CoreAdapter;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[must_use]
@@ -39,11 +41,20 @@ pub fn create_primary_adapters(core_manager: &CoreManager) -> Vec<Arc<dyn CoreAd
 }
 
 #[must_use]
-pub fn create_all_adapters(core_manager: &CoreManager) -> Vec<Arc<dyn CoreAdapter>> {
-    let installed = core_manager.discover_installed();
+pub fn create_all_adapters_with_installed(
+    installed: &HashMap<CoreId, ActiveCoreRecord>,
+) -> Vec<Arc<dyn CoreAdapter>> {
+    create_all_adapters_with_geo(installed, None)
+}
+
+#[must_use]
+pub fn create_all_adapters_with_geo(
+    installed: &HashMap<CoreId, ActiveCoreRecord>,
+    geo_dir: Option<PathBuf>,
+) -> Vec<Arc<dyn CoreAdapter>> {
     let bin = |id: CoreId| installed.get(&id).map(|r| r.binary_path.clone());
     vec![
-        Arc::new(XrayAdapter::new(bin(CoreId::Xray))),
+        Arc::new(XrayAdapter::new(bin(CoreId::Xray)).with_geo_dir(geo_dir)),
         Arc::new(SingBoxAdapter::new(bin(CoreId::SingBox))),
         Arc::new(MihomoAdapter::new(bin(CoreId::Mihomo))),
         Arc::new(Hysteria2Adapter::new(bin(CoreId::Hysteria2))),
@@ -63,4 +74,10 @@ pub fn create_all_adapters(core_manager: &CoreManager) -> Vec<Arc<dyn CoreAdapte
         Arc::new(ExternalCliVpnAdapter::softether(bin(CoreId::SoftEther))),
         Arc::new(ExternalCliVpnAdapter::openssh_tun(bin(CoreId::OpenSshTun))),
     ]
+}
+
+#[must_use]
+pub fn create_all_adapters(core_manager: &CoreManager) -> Vec<Arc<dyn CoreAdapter>> {
+    let installed = core_manager.discover_installed();
+    create_all_adapters_with_geo(&installed, Some(core_manager.geo_assets_dir()))
 }

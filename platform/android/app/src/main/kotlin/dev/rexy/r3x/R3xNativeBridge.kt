@@ -10,9 +10,11 @@ object R3xNativeBridge {
     external fun setSafeAreaInsets(topDp: Int, bottomDp: Int)
     external fun setImeBottomDp(imeDp: Int)
     external fun registerActivity(activity: MainActivity)
-    external fun clearActivity()
+    external fun clearActivity(activity: MainActivity)
     external fun initKeystoreBridge()
     external fun onVpnTunnelEstablished(tunFd: Int)
     external fun onVpnTunnelRevoked()
     external fun onNetworkChanged(available: Boolean, isMetered: Boolean)
+    external fun onExternalVpnAction(action: String)
+    external fun onActivityLifecycle(resumed: Boolean)
 }

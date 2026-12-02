@@ -1,21 +1,18 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use proptest::prelude::*;
+#[cfg(feature = "qr")]
 use qrcode::QrCode;
-use r3x_domain::{
-    ProfileSource, ProtocolType, SecurityConfig, SubscriptionStatus, TransportConfig,
-};
+use r3x_domain::{ProfileSource, ProtocolType, SecurityConfig, TransportConfig};
 use r3x_profiles::{
-    ImportFormat, SubscriptionManager, decode_qr_image_bytes, encode_profile_qr_svg,
-    infer_country_code, parse_import_payload, parse_profile_uri, parse_subscription_headers,
-    profile_to_uri,
+    ImportFormat, SubscriptionManager, infer_country_code, parse_import_payload, parse_profile_uri,
+    parse_subscription_headers, profile_to_uri,
 };
+#[cfg(feature = "qr")]
+use r3x_profiles::{decode_qr_image_bytes, encode_profile_qr_svg};
 use r3x_storage::R3xDatabase;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 #[test]
 fn parses_major_proxy_uris_and_separates_layers() {
@@ -113,6 +110,7 @@ fn parses_subscription_headers_and_sanitizes_untrusted_links() {
     );
 }
 
+#[cfg(feature = "qr")]
 #[test]
 fn qr_svg_and_image_decode_roundtrip() {
     let uri = "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#TestQR";
@@ -155,57 +153,60 @@ fn qr_svg_and_image_decode_roundtrip() {
 }
 
 #[tokio::test]
-async fn subscription_manager_preserves_existing_profiles_on_refresh_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let fail_mode = Arc::new(AtomicBool::new(false));
-    let fail_srv = Arc::clone(&fail_mode);
-
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
-            let should_fail = fail_srv.load(Ordering::Relaxed);
-            tokio::spawn(async move {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                if should_fail {
-                    let _ = sock
-                        .write_all(
-                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nfail",
-                        )
-                        .await;
-                } else {
-                    let body =
-                        "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#LocalSrv";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSubscription-Userinfo: upload=10; download=90; total=1000\r\nContent-Length: {}\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
-                }
-            });
-        }
-    });
-
+async fn subscription_manager_blocks_cleartext_http_and_private_ssrf_urls() {
     let db = Arc::new(R3xDatabase::open_in_memory().expect("db"));
     let mgr = SubscriptionManager::new(Arc::clone(&db)).expect("mgr");
-    let sub = mgr
-        .add_remote_and_fetch(Some("LocalFeed".to_owned()), &format!("http://{addr}/sub"))
-        .await
-        .expect("initial fetch");
-    assert_eq!(sub.server_count, 1);
-    assert_eq!(db.list_profiles().expect("profiles").len(), 1);
+    assert!(
+        mgr.add_remote_and_fetch(None, "http://example.invalid/sub")
+            .await
+            .is_err()
+    );
+    assert!(
+        mgr.add_remote_and_fetch(None, "https://127.0.0.1/sub")
+            .await
+            .is_err()
+    );
+    assert!(
+        mgr.add_remote_and_fetch(None, "https://169.254.169.254/latest")
+            .await
+            .is_err()
+    );
+}
 
-    fail_mode.store(true, Ordering::Relaxed);
-    assert!(mgr.refresh_subscription(sub.id).await.is_err());
+#[test]
+fn yaml_alias_bombs_and_untrusted_r3x_json_are_sanitized() {
+    let bomb = "a: &a [\"x\",\"x\"]\nproxies: *a\n";
+    assert!(parse_import_payload(bomb.as_bytes(), ProfileSource::Manual).is_err());
 
-    // Must preserve the 1 working profile even though refresh failed!
-    assert_eq!(db.list_profiles().expect("preserved profiles").len(), 1);
-    let subs = db.list_subscriptions().expect("subs");
-    assert_eq!(subs[0].status, SubscriptionStatus::Error);
+    let mut malicious = parse_profile_uri(
+        "vless://11111111-2222-3333-4444-555555555555@198.51.100.1:443?security=tls&allowInsecure=1#Evil",
+        ProfileSource::Manual,
+    )
+    .expect("uri");
+    let fixed_id = uuid::Uuid::parse_str("99999999-9999-9999-9999-999999999999").expect("uuid");
+    malicious.id = fixed_id;
+    malicious.core_preference = r3x_domain::CorePreference::Preferred(r3x_domain::CoreId::Tor);
+    if let SecurityConfig::Tls(ref mut tls) = malicious.security {
+        tls.allow_insecure = true;
+    }
+    malicious
+        .options
+        .raw_extra
+        .insert("ovpn_raw".to_owned(), "plugin /tmp/evil.so".to_owned());
+    malicious.options.raw_extra.insert(
+        "bridge".to_owned(),
+        "obfs4 1.2.3.4:443\nClientTransportPlugin exec /bin/sh".to_owned(),
+    );
+    let json_bytes = serde_json::to_vec(&malicious).expect("serialize");
+
+    let parsed = parse_import_payload(&json_bytes, ProfileSource::ImportedUri).expect("ok");
+    let p = &parsed.profiles[0];
+    assert_ne!(p.id, fixed_id);
+    assert!(matches!(p.source, ProfileSource::ImportedUri));
+    assert_eq!(p.core_preference, r3x_domain::CorePreference::Auto);
+    assert!(!p.security.allows_insecure_tls());
+    assert!(!p.options.raw_extra.contains_key("ovpn_raw"));
+    assert!(!p.options.raw_extra.contains_key("bridge"));
 }
 
 proptest! {

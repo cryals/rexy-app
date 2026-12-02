@@ -13,9 +13,10 @@ import stat
 import sys
 import tarfile
 import urllib.request
+from urllib.parse import urljoin, urlparse
 import zipfile
 
-USER_AGENT = "R3X-Bundler/1.2.0"
+USER_AGENT = "R3X-Bundler/1.3.0"
 ALLOWED_HOSTS = (
     "github.com",
     "api.github.com",
@@ -25,8 +26,6 @@ ALLOWED_HOSTS = (
 
 
 def _check_https_host(url: str) -> None:
-    from urllib.parse import urlparse
-
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or not (
@@ -35,16 +34,36 @@ def _check_https_host(url: str) -> None:
         raise ValueError(f"Refusing untrusted URL: {url}")
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urljoin(req.full_url, newurl)
+        _check_https_host(resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            parsed = urlparse(redirected.full_url)
+            if (parsed.hostname or "").lower() != "api.github.com":
+                for k in list(redirected.headers.keys()):
+                    if k.lower() == "authorization":
+                        redirected.headers.pop(k, None)
+                for k in list(redirected.unredirected_hdrs.keys()):
+                    if k.lower() == "authorization":
+                        redirected.unredirected_hdrs.pop(k, None)
+        return redirected
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _fetch_bytes(url: str, accept: str | None = None) -> bytes:
     _check_https_host(url)
     headers = {"User-Agent": USER_AGENT}
     if accept:
         headers["Accept"] = accept
     tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if tok and "api.github.com" in url:
+    if tok and (urlparse(url).hostname or "").lower() == "api.github.com":
         headers["Authorization"] = f"Bearer {tok}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with _OPENER.open(req, timeout=120) as resp:
         _check_https_host(resp.geturl())
         return resp.read()
 
@@ -69,7 +88,9 @@ def _extract_sha256(text: str, asset_name: str) -> str | None:
     return None
 
 
-def _verify_asset(release: dict, asset_name: str, data: bytes) -> None:
+def _verify_asset(release: dict, target_asset: dict, data: bytes) -> None:
+    asset_name = target_asset["name"]
+    actual = hashlib.sha256(data).hexdigest().lower()
     dgst_names = {
         f"{asset_name}.dgst",
         f"{asset_name}.sha256",
@@ -85,13 +106,27 @@ def _verify_asset(release: dict, asset_name: str, data: bytes) -> None:
             )
             expected = _extract_sha256(digest_text, asset_name)
             if expected:
-                actual = hashlib.sha256(data).hexdigest().lower()
                 if actual != expected:
                     raise RuntimeError(
                         f"SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"
                     )
-                print(f"[bundle] Verified SHA-256 for {asset_name}: {actual[:16]}...")
+                print(f"[bundle] Verified SHA-256 for {asset_name} (checksum file): {actual[:16]}...")
                 return
+
+    gh_digest = target_asset.get("digest")
+    if isinstance(gh_digest, str) and gh_digest.lower().startswith("sha256:"):
+        expected = gh_digest.split(":", 1)[1].strip().lower()
+        if len(expected) == 64 and all(c in "0123456789abcdef" for c in expected):
+            if actual != expected:
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"
+                )
+            print(f"[bundle] Verified SHA-256 for {asset_name} (GitHub digest): {actual[:16]}...")
+            return
+
+    raise RuntimeError(
+        f"Refusing unverified release asset {asset_name}: no SHA-256 checksum file or GitHub digest found"
+    )
 
 
 def _pick_asset(assets: list[dict], patterns: tuple[str, ...]) -> dict:
@@ -142,7 +177,7 @@ def bundle_core(repo: str, patterns: tuple[str, ...], inner_names: tuple[str, ..
     name = asset["name"]
     print(f"[bundle] Downloading {repo} -> {name}...")
     payload = _fetch_bytes(asset["browser_download_url"])
-    _verify_asset(release, name, payload)
+    _verify_asset(release, asset, payload)
     binary = _extract_binary(name, payload, inner_names)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(binary)

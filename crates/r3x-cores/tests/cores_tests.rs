@@ -255,7 +255,7 @@ async fn supervised_process_spawns_real_listener_streams_logs_and_terminates() {
         .expect("log entry");
     assert!(log_entry.message.contains("READY_ON_"));
 
-    proc_handle.terminate().expect("terminate");
+    proc_handle.terminate().await.expect("terminate");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!proc_handle.is_alive());
 }
@@ -827,4 +827,331 @@ async fn singbox_1_14_schema_uses_typed_dns_and_route_actions() {
         .as_array()
         .expect("dns servers");
     assert!(bridged_dns.iter().all(|s| s["type"] != "local"));
+}
+
+#[test]
+fn downloader_supports_all_9_cores_digests_and_security_checks() {
+    use r3x_cores::downloader::{
+        extract_sha256_from_digest_text, normalize_release_version, parse_api_sha256_digest,
+        validate_allowed_download_url,
+    };
+
+    assert_eq!(normalize_release_version("app/v2.14.0"), "2.14.0");
+    assert_eq!(normalize_release_version("v26.11.9"), "26.11.9");
+
+    // 1. Hysteria2 skips -avx when non-avx exists
+    let hy2 = vec![
+        "hysteria-windows-amd64-avx.exe".to_owned(),
+        "hysteria-windows-amd64.exe".to_owned(),
+        "hashes.txt".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::Hysteria2, Platform::Windows, CpuArch::X86_64, &hy2)
+            .as_deref(),
+        Some("hysteria-windows-amd64.exe")
+    );
+
+    // 2. Mihomo skips go12x / legacy variants
+    let mihomo = vec![
+        "mihomo-windows-amd64-go120-v1.19.34.zip".to_owned(),
+        "mihomo-windows-amd64-v1.19.34.zip".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::Mihomo, Platform::Windows, CpuArch::X86_64, &mihomo)
+            .as_deref(),
+        Some("mihomo-windows-amd64-v1.19.34.zip")
+    );
+
+    // 3. Mieru, ShadowsocksRust, V2Fly, Juicity, Brook
+    let mieru = vec![
+        "mieru_3.40.0_windows_amd64.zip".to_owned(),
+        "mieru_3.40.0_windows_amd64.zip.sha256.txt".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::Mieru, Platform::Windows, CpuArch::X86_64, &mieru)
+            .as_deref(),
+        Some("mieru_3.40.0_windows_amd64.zip")
+    );
+
+    let ss = vec![
+        "shadowsocks-v1.25.0.x86_64-pc-windows-msvc.zip".to_owned(),
+        "shadowsocks-v1.25.0.x86_64-pc-windows-msvc.zip.sha256".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(
+            CoreId::ShadowsocksRust,
+            Platform::Windows,
+            CpuArch::X86_64,
+            &ss
+        )
+        .as_deref(),
+        Some("shadowsocks-v1.25.0.x86_64-pc-windows-msvc.zip")
+    );
+
+    let v2 = vec![
+        "v2ray-windows-64.zip".to_owned(),
+        "v2ray-windows-64.zip.dgst".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::V2Fly, Platform::Windows, CpuArch::X86_64, &v2)
+            .as_deref(),
+        Some("v2ray-windows-64.zip")
+    );
+
+    let juicity = vec![
+        "juicity-linux-amd64.zip".to_owned(),
+        "juicity-linux-amd64.zip.dgst".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::Juicity, Platform::Linux, CpuArch::X86_64, &juicity)
+            .as_deref(),
+        Some("juicity-linux-amd64.zip")
+    );
+
+    let brook = vec![
+        "brook_windows_amd64.exe".to_owned(),
+        "brook_linux_amd64".to_owned(),
+        "Brook.apk".to_owned(),
+    ];
+    assert_eq!(
+        select_release_asset_name(CoreId::Brook, Platform::Windows, CpuArch::X86_64, &brook)
+            .as_deref(),
+        Some("brook_windows_amd64.exe")
+    );
+    assert_eq!(
+        select_release_asset_name(CoreId::Brook, Platform::Android, CpuArch::Aarch64, &brook),
+        None
+    );
+
+    // Digest extraction formats + GitHub API digest + URL check
+    let sample_hex = "a".repeat(64);
+    assert_eq!(
+        extract_sha256_from_digest_text(
+            &format!("SHA256= {sample_hex}\n"),
+            "Xray-windows-64.zip",
+            true
+        )
+        .as_deref(),
+        Some(sample_hex.as_str())
+    );
+    assert_eq!(
+        extract_sha256_from_digest_text(
+            &format!("{sample_hex}  hysteria-windows-amd64.exe\n"),
+            "hysteria-windows-amd64.exe",
+            false
+        )
+        .as_deref(),
+        Some(sample_hex.as_str())
+    );
+    assert_eq!(
+        extract_sha256_from_digest_text(&sample_hex, "mieru.zip", true).as_deref(),
+        Some(sample_hex.as_str())
+    );
+    assert_eq!(
+        parse_api_sha256_digest(Some(&format!("sha256:{}", sample_hex.to_uppercase()))).as_deref(),
+        Some(sample_hex.as_str())
+    );
+    assert!(validate_allowed_download_url("https://github.com/XTLS/Xray-core/releases").is_ok());
+    assert!(validate_allowed_download_url("http://github.com/foo").is_err());
+    assert!(validate_allowed_download_url("https://evil.example/payload.zip").is_err());
+}
+
+#[test]
+fn core_manager_enforces_path_containment_and_prunes_old_versions() {
+    let dir = tempdir().expect("tempdir");
+    let cores_dir = dir.path().join("cores");
+    let mgr = CoreManager::new(cores_dir.clone(), None);
+
+    // Install v1 -> v2 -> v3 and confirm v1 directory is pruned while previous (v2) remains
+    let src = dir.path().join("dummy.bin");
+    std::fs::write(&src, b"v1-binary").expect("write v1");
+    mgr.install_from_local_file(CoreId::Hysteria2, "1.0.0", &src)
+        .expect("v1");
+    std::fs::write(&src, b"v2-binary").expect("write v2");
+    mgr.install_from_local_file(CoreId::Hysteria2, "2.0.0", &src)
+        .expect("v2");
+    std::fs::write(&src, b"v3-binary").expect("write v3");
+    mgr.install_from_local_file(CoreId::Hysteria2, "3.0.0", &src)
+        .expect("v3");
+
+    let hy2_root = cores_dir.join("hysteria2");
+    assert!(!hy2_root.join("1.0.0").exists());
+    assert!(hy2_root.join("2.0.0").exists());
+    assert!(hy2_root.join("3.0.0").exists());
+
+    // Tampered active.json pointing outside cores_dir must be rejected
+    let outside_bin = dir.path().join("outside-evil.exe");
+    std::fs::write(&outside_bin, b"evil").expect("outside");
+    let mut tampered: r3x_cores::ActiveCoreRecord =
+        serde_json::from_str(&std::fs::read_to_string(hy2_root.join("active.json")).unwrap())
+            .unwrap();
+    tampered.binary_path = outside_bin;
+    std::fs::write(
+        hy2_root.join("active.json"),
+        serde_json::to_string_pretty(&tampered).unwrap(),
+    )
+    .unwrap();
+    mgr.invalidate_cache();
+    assert!(mgr.verify_installed_binary(CoreId::Hysteria2).is_err());
+}
+
+#[tokio::test]
+async fn adapters_reject_directive_and_cli_injection_and_authenticate_clash_apis() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. Tor rejects newline + ClientTransportPlugin directive
+    let tor = TorAdapter::new(None);
+    let mut tor_prof = sample_profile(
+        ProtocolType::Shadowsocks,
+        TransportConfig::RawTcp { header_type: None },
+        SecurityConfig::None,
+    );
+    tor_prof
+        .options
+        .raw_extra
+        .insert("tor".to_owned(), "true".to_owned());
+    tor_prof.options.raw_extra.insert(
+        "bridge".to_owned(),
+        "obfs4 198.51.100.1:443\nClientTransportPlugin obfs4 exec /tmp/pwn".to_owned(),
+    );
+    assert!(
+        tor.generate_config(&sample_ctx(
+            tor_prof,
+            ConnectionMode::SystemProxy,
+            &dir.path().join("tor")
+        ))
+        .await
+        .is_err()
+    );
+
+    // 2. OpenVPN rejects dangerous plugin directives in ovpn_raw
+    let ovpn = OpenVpnAdapter::new(None);
+    let mut ovpn_prof = sample_profile(
+        ProtocolType::OpenVpnTcp,
+        TransportConfig::RawTcp { header_type: None },
+        SecurityConfig::None,
+    );
+    ovpn_prof.options.raw_extra.insert(
+        "ovpn_raw".to_owned(),
+        "client\nproto tcp\nremote 198.51.100.1 1194\nplugin /tmp/evil.so\n".to_owned(),
+    );
+    assert!(
+        ovpn.generate_config(&sample_ctx(
+            ovpn_prof,
+            ConnectionMode::Tun,
+            &dir.path().join("ovpn")
+        ))
+        .await
+        .is_err()
+    );
+
+    // 3. WireGuard rejects newline/control chars
+    let wg = WireGuardAdapter::wireguard(None);
+    let mut wg_prof = sample_profile(
+        ProtocolType::WireGuard,
+        TransportConfig::UdpRaw,
+        SecurityConfig::None,
+    );
+    wg_prof.auth.inline_secret = Some(RedactedSecret::new("key\nPostUp = id".to_owned()));
+    wg_prof.auth.public_key = Some("pub".to_owned());
+    assert!(
+        wg.generate_config(&sample_ctx(
+            wg_prof,
+            ConnectionMode::Tun,
+            &dir.path().join("wg")
+        ))
+        .await
+        .is_err()
+    );
+
+    // 4. ExternalCliVpn rejects leading '-' flag injection
+    let ssh_tun = ExternalCliVpnAdapter::openssh_tun(None);
+    let mut ssh_prof = sample_profile(
+        ProtocolType::OpenSshTun,
+        TransportConfig::RawTcp { header_type: None },
+        SecurityConfig::None,
+    );
+    ssh_prof.endpoint.host = "-oProxyCommand=calc".to_owned();
+    assert!(
+        ssh_tun
+            .generate_config(&sample_ctx(
+                ssh_prof,
+                ConnectionMode::Tun,
+                &dir.path().join("ssh")
+            ))
+            .await
+            .is_err()
+    );
+
+    // 5. NaiveProxy URL-encodes '@' in password safely
+    let naive = NaiveProxyAdapter::new(None);
+    let mut naive_prof = sample_profile(
+        ProtocolType::NaiveProxy,
+        TransportConfig::Http3,
+        SecurityConfig::None,
+    );
+    naive_prof.auth.username = Some("user".to_owned());
+    naive_prof.auth.inline_secret = Some(RedactedSecret::new("p@ss#word".to_owned()));
+    let naive_cfg = naive
+        .generate_config(&sample_ctx(
+            naive_prof,
+            ConnectionMode::SystemProxy,
+            &dir.path().join("naive"),
+        ))
+        .await
+        .expect("naive cfg");
+    let naive_json: Value = serde_json::from_str(&naive_cfg.config_contents).expect("json");
+    assert_eq!(
+        naive_json["proxy"].as_str(),
+        Some("quic://user:p%40ss%23word@203.0.113.10:443")
+    );
+
+    // 6. Mihomo rejects commas inside routing rules & emits bearer secret
+    let mihomo = MihomoAdapter::new(None);
+    let mut mihomo_ctx = sample_ctx(
+        sample_profile(
+            ProtocolType::Vless,
+            TransportConfig::RawTcp { header_type: None },
+            SecurityConfig::None,
+        ),
+        ConnectionMode::SystemProxy,
+        &dir.path().join("mihomo"),
+    );
+    mihomo_ctx.routing_rules.push(RoutingRule {
+        id: Uuid::new_v4(),
+        name: "bad".to_owned(),
+        enabled: true,
+        priority: 5,
+        group: "sec".to_owned(),
+        matcher: RuleMatcher::Domain("bad.example,DIRECT".to_owned()),
+        action: RuleAction::Block,
+    });
+    assert!(mihomo.generate_config(&mihomo_ctx).await.is_err());
+
+    mihomo_ctx.routing_rules.pop();
+    let mihomo_ok = mihomo
+        .generate_config(&mihomo_ctx)
+        .await
+        .expect("valid mihomo");
+    assert!(mihomo_ok.config_contents.contains("secret:"));
+
+    // 7. sing-box includes clash_api bearer secret & localhost CORS
+    let sb = SingBoxAdapter::new(None);
+    let sb_cfg = sb
+        .generate_config(&sample_ctx(
+            sample_profile(
+                ProtocolType::Vless,
+                TransportConfig::RawTcp { header_type: None },
+                SecurityConfig::None,
+            ),
+            ConnectionMode::SystemProxy,
+            &dir.path().join("sb"),
+        ))
+        .await
+        .expect("sb cfg");
+    let sb_json: Value = serde_json::from_str(&sb_cfg.config_contents).expect("json");
+    let secret = sb_json["experimental"]["clash_api"]["secret"]
+        .as_str()
+        .unwrap_or("");
+    assert!(!secret.is_empty());
 }

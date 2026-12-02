@@ -142,10 +142,17 @@ where
             "invalid IPC frame length {len} (max {MAX_IPC_FRAME_BYTES})"
         )));
     }
-    let mut buf = vec![0u8; len];
-    reader
-        .read_exact(&mut buf)
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    let mut limited = reader.take(len as u64);
+    limited
+        .read_to_end(&mut buf)
         .await
         .map_err(|e| R3xError::Ipc(format!("read IPC frame payload: {e}")))?;
+    if buf.len() != len {
+        return Err(R3xError::Ipc(format!(
+            "truncated IPC frame payload: expected {len} bytes, got {}",
+            buf.len()
+        )));
+    }
     serde_json::from_slice(&buf).map_err(|e| R3xError::Ipc(format!("invalid IPC JSON frame: {e}")))
 }

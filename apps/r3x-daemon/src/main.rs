@@ -1,4 +1,4 @@
-use r3x_cores::{CoreManager, create_all_adapters};
+use r3x_cores::{CoreManager, create_all_adapters_with_geo};
 use r3x_domain::{ConnectionMode, CoreId, LogCategory, LogLevel, R3xError};
 use r3x_engine::{ConnectRequest, EngineConfig, LogHub, R3xEngine};
 use r3x_ipc::transport::BoxFuture;
@@ -6,10 +6,13 @@ use r3x_ipc::{IpcCommand, IpcErrorPayload, IpcHandler, IpcPayload, IpcServer, So
 use r3x_network::{SystemProxyManager, create_platform_proxy_backend, recover_network_state};
 use r3x_profiles::SubscriptionManager;
 use r3x_security::generate_ipc_token;
-use r3x_storage::{AppPaths, R3xDatabase};
-use std::fs;
+use r3x_storage::{AppPaths, R3xDatabase, create_default_secret_store};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -105,11 +108,15 @@ impl IpcHandler for DaemonIpcHandler {
                     IpcPayload::Ok
                 }
                 IpcCommand::ListProfiles => match self.db.list_profiles() {
-                    Ok(items) => IpcPayload::Profiles { items },
+                    Ok(items) => IpcPayload::Profiles {
+                        items: items.into_iter().map(|p| p.redacted_summary()).collect(),
+                    },
                     Err(e) => Self::err_payload(&e),
                 },
                 IpcCommand::ListSubscriptions => match self.db.list_subscriptions() {
-                    Ok(items) => IpcPayload::Subscriptions { items },
+                    Ok(items) => IpcPayload::Subscriptions {
+                        items: items.into_iter().map(|s| s.redacted_summary()).collect(),
+                    },
                     Err(e) => Self::err_payload(&e),
                 },
                 IpcCommand::RefreshSubscriptions => {
@@ -117,13 +124,21 @@ impl IpcHandler for DaemonIpcHandler {
                         Ok(s) => s,
                         Err(e) => return Self::err_payload(&e),
                     };
-                    for s in subs {
-                        if s.enabled {
-                            let _ = self.sub_mgr.refresh_subscription(s.id).await;
-                        }
+                    let sem = Arc::new(Semaphore::new(4));
+                    let mut set = JoinSet::new();
+                    for s in subs.into_iter().filter(|s| s.enabled) {
+                        let sub_mgr = Arc::clone(&self.sub_mgr);
+                        let permit_sem = Arc::clone(&sem);
+                        set.spawn(async move {
+                            let _permit = permit_sem.acquire_owned().await;
+                            let _ = sub_mgr.refresh_subscription(s.id).await;
+                        });
                     }
+                    while set.join_next().await.is_some() {}
                     match self.db.list_subscriptions() {
-                        Ok(items) => IpcPayload::Subscriptions { items },
+                        Ok(items) => IpcPayload::Subscriptions {
+                            items: items.into_iter().map(|s| s.redacted_summary()).collect(),
+                        },
                         Err(e) => Self::err_payload(&e),
                     }
                 }
@@ -154,13 +169,26 @@ impl IpcHandler for DaemonIpcHandler {
 fn load_or_create_ipc_token(data_dir: &Path) -> Result<String, R3xError> {
     let token_path = data_dir.join("ipc.token");
     if token_path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600));
+        }
         let existing = fs::read_to_string(&token_path)?.trim().to_owned();
         if existing.len() >= 32 {
             return Ok(existing);
         }
     }
     let token = generate_ipc_token();
-    fs::write(&token_path, &token)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&token_path)?;
+    file.write_all(token.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -195,7 +223,8 @@ async fn run_daemon() -> Result<(), R3xError> {
     }
 
     let logs = Arc::new(LogHub::new(Some(paths.logs_dir.clone())));
-    let db_res = R3xDatabase::open_with_recovery(&paths.db_path)?;
+    let secret_store = create_default_secret_store();
+    let db_res = R3xDatabase::open_with_secret_store(&paths.db_path, secret_store)?;
     let db = Arc::new(db_res.db);
     let settings = db.load_settings()?;
 
@@ -214,9 +243,9 @@ async fn run_daemon() -> Result<(), R3xError> {
     ));
 
     let core_mgr = CoreManager::new(paths.cores_dir.clone(), Some(Arc::clone(&db)))
-        .with_bundled_dir(CoreManager::discover_default_bundled_dir());
+        .with_bundled_dir(CoreManager::discover_default_bundled_dir_strict());
     let installed = core_mgr.discover_installed();
-    for adapter in create_all_adapters(&core_mgr) {
+    for adapter in create_all_adapters_with_geo(&installed, Some(core_mgr.geo_assets_dir())) {
         let is_inst = installed.contains_key(&adapter.id());
         engine.register_adapter(adapter, is_inst);
     }

@@ -47,13 +47,64 @@ pub(crate) fn resolve_manifest(id: CoreId, default_name: &str, license: &str) ->
     })
 }
 
+pub(crate) fn reject_control_chars(label: &str, value: &str) -> Result<(), R3xError> {
+    if value
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
+    {
+        return Err(R3xError::SecurityViolation(format!(
+            "{label} contains forbidden control or newline characters"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), R3xError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), R3xError> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(contents.as_ref())?;
+    Ok(())
+}
+
 pub(crate) fn validate_basic_endpoint(profile: &Profile, core_label: &str) -> Result<(), R3xError> {
-    if profile.endpoint.host.trim().is_empty() || profile.endpoint.port == 0 {
+    if profile.endpoint.port == 0 {
         return Err(R3xError::Validation(format!(
-            "{core_label} profile '{}' missing valid server host or port",
+            "{core_label} profile '{}' missing valid server port",
             profile.effective_name()
         )));
     }
+    r3x_security::validate_strict_hostname_or_ip(&profile.endpoint.host)?;
     Ok(())
 }
 
@@ -130,6 +181,18 @@ pub(crate) async fn check_health_with_optional_endpoint(
     }
 }
 
+pub(crate) fn is_process_alive(
+    processes: &ProcessRegistry,
+    handle: &RunningCoreHandle,
+) -> Option<bool> {
+    Some(
+        handle
+            .pid
+            .and_then(|p| processes.get(p))
+            .is_some_and(|p| p.is_alive()),
+    )
+}
+
 pub(crate) fn collect_pid_stats(handle: &RunningCoreHandle) -> CoreStats {
     let (cpu, rss) = handle.pid.map(read_process_metrics).unwrap_or((None, None));
     CoreStats {
@@ -139,14 +202,14 @@ pub(crate) fn collect_pid_stats(handle: &RunningCoreHandle) -> CoreStats {
     }
 }
 
-pub(crate) fn stop_process_handle(
+pub(crate) async fn stop_process_handle(
     processes: &ProcessRegistry,
     handle: RunningCoreHandle,
 ) -> Result<(), R3xError> {
     if let Some(pid) = handle.pid
         && let Some(proc_handle) = processes.remove(pid)
     {
-        proc_handle.terminate()?;
+        proc_handle.terminate().await?;
     }
     Ok(())
 }
@@ -155,16 +218,4 @@ pub(crate) fn cleanup_runtime_dir(work_dir: &Path) {
     if work_dir.exists() {
         let _ = fs::remove_dir_all(work_dir);
     }
-}
-
-#[cfg(unix)]
-pub(crate) fn restrict_secret_file(path: &Path) -> Result<(), R3xError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn restrict_secret_file(_path: &Path) -> Result<(), R3xError> {
-    Ok(())
 }

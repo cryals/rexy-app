@@ -102,6 +102,10 @@ pub trait CoreAdapter: Send + Sync {
         handle: &'a RunningCoreHandle,
     ) -> BoxFuture<'a, Result<CoreHealth, R3xError>>;
 
+    fn is_process_alive(&self, _handle: &RunningCoreHandle) -> Option<bool> {
+        None
+    }
+
     fn collect_stats<'a>(
         &'a self,
         handle: &'a RunningCoreHandle,

@@ -26,7 +26,6 @@ foreach ($bin in @("r3x-app.exe", "r3x-daemon.exe", "r3x.exe")) {
 
 Copy-Item "LICENSE.txt" (Join-Path $stage "LICENSE.txt") -Force
 Copy-Item "THIRD-PARTY-NOTICES.md" (Join-Path $stage "THIRD-PARTY-NOTICES.md") -Force
-Copy-Item "resources\core-manifests" (Join-Path $stage "core-manifests") -Recurse -Force
 
 $stageCores = Join-Path $stage "cores"
 & "$PSScriptRoot\..\fetch-bundled-cores.ps1" -Platform windows -OutDir $stageCores

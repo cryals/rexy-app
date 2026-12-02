@@ -13,4 +13,4 @@ pub use proxy::{
     SystemProxyBackend, SystemProxyManager, SystemProxySnapshot, create_platform_proxy_backend,
 };
 pub use recovery::{NetworkRecoveryState, RecoveryReport, recover_network_state};
-pub use tun::{TunConfig, check_tun_capability};
+pub use tun::{TunCapabilityReport, TunConfig, check_tun_capability};

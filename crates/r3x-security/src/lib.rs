@@ -11,7 +11,8 @@ pub use crypto::{
 pub use integrity::{compute_sha256_bytes, compute_sha256_file, verify_sha256_file};
 pub use redaction::Redactor;
 pub use validation::{
-    MAX_CONFIG_BYTES, MAX_IPC_FRAME_BYTES, MAX_PROFILES_PER_SUBSCRIPTION, MAX_SUBSCRIPTION_BYTES,
-    sanitize_filename, validate_config_size, validate_remote_subscription_url,
+    MAX_BACKUP_FILE_BYTES, MAX_CONFIG_BYTES, MAX_IPC_FRAME_BYTES, MAX_PROFILES_PER_SUBSCRIPTION,
+    MAX_SUBSCRIPTION_BYTES, is_forbidden_ip, sanitize_filename, validate_config_size,
+    validate_remote_subscription_url, validate_strict_hostname_or_ip, validate_strict_sni_hostname,
     validate_subscription_size,
 };

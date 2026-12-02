@@ -5,48 +5,109 @@ use crate::{
     RuleSetRow, SegmentedModeItem, SubscriptionRow,
 };
 use chrono::Utc;
+use parking_lot::Mutex;
 use r3x_cores::{
-    ActiveCoreRecord, MihomoAdapter, SingBoxAdapter, XrayAdapter, create_all_adapters,
-    default_core_manifests, download_and_install_core, supports_auto_download,
+    ActiveCoreRecord, DownloadProgress, MihomoAdapter, SingBoxAdapter, XrayAdapter,
+    create_all_adapters_with_geo, default_core_manifests_ref,
+    download_and_install_core_with_progress, download_geo_assets_with_progress,
+    platform_allows_downloaded_exec, supports_auto_download,
 };
 use r3x_diagnostics::{
-    DiagnosticContext, NetworkDoctor, build_area_path, build_line_path, export_redacted_report,
+    DiagnosticContext, NetworkDoctor, build_line_and_area_paths, export_redacted_report,
     measure_profile_latency, preview_core_routing, test_dns_resolver, validate_dns_config,
 };
 use r3x_domain::{
-    AccentConfig, AuthConfig, ConnectionMode, ConnectionState, CoreId, CorePreference,
-    DiagnosticCheckId, DiagnosticResult, DiagnosticStatus, DnsConfig, DnsLeakProtectionMode,
-    DnsMode, Endpoint, InterfaceMode, Language, LogCategory, LogLevel, PerformanceProfile, Profile,
-    ProfileOptions, ProfileSource, ProtocolConfig, ProtocolType, R3xError, RedactedSecret,
-    RoutingRule, RuleAction, RuleMatcher, SecurityConfig, SubscriptionImportSource, ThemeMode,
-    TimeRange, TlsSettings, TrafficSample, TransportConfig,
+    AccentConfig, AppSettings, AuthConfig, ConnectionHistoryEntry, ConnectionMode, ConnectionState,
+    CoreId, CorePreference, DiagnosticCheckId, DiagnosticResult, DiagnosticStatus, DnsConfig,
+    DnsLeakProtectionMode, DnsMode, Endpoint, InterfaceMode, Language, LogCategory, LogLevel,
+    PerformanceProfile, Profile, ProfileOptions, ProfileSource, ProtocolConfig, ProtocolType,
+    R3xError, RedactedSecret, RoutingRule, RuleAction, RuleMatcher, SecurityConfig,
+    SubscriptionImportSource, ThemeMode, TimeRange, TlsSettings, TrafficSample, TransportConfig,
 };
-use r3x_engine::{ConnectRequest, CoreAdapter, CoreConfigContext};
+use r3x_engine::{ConnectRequest, CoreConfigContext};
 use r3x_network::{create_platform_proxy_backend, recover_network_state};
 use r3x_profiles::{infer_country_code, parse_import_payload, parse_profile_uri, profile_to_uri};
-use r3x_security::{EncryptedEnvelope, Redactor};
-use slint::{Color, ComponentHandle, Global, Model, ModelRc, Timer, TimerMode, VecModel};
+use r3x_security::{EncryptedEnvelope, MAX_BACKUP_FILE_BYTES, Redactor};
+use slint::{
+    Color, ComponentHandle, Global, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use url::Url;
 use uuid::Uuid;
+
+#[derive(Default)]
+struct OpTokens {
+    connect: Option<CancellationToken>,
+    latency: Option<CancellationToken>,
+    doctor: Option<CancellationToken>,
+    subs: Option<CancellationToken>,
+    cores: Option<CancellationToken>,
+    install_ops_in_flight: usize,
+}
+
+fn next_op_token(
+    slot: &mut Option<CancellationToken>,
+    shutdown: &CancellationToken,
+) -> CancellationToken {
+    if let Some(prev) = slot.take() {
+        prev.cancel();
+    }
+    let next = shutdown.child_token();
+    *slot = Some(next.clone());
+    next
+}
+
+fn has_active_event_loop() -> bool {
+    slint::invoke_from_event_loop(|| {}).is_ok()
+}
+
+fn run_offloaded<T, W, D>(bootstrap: &Arc<AppBootstrap>, work: W, on_done: D)
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+    D: FnOnce(T) + Send + 'static,
+{
+    if has_active_event_loop() {
+        let rt = bootstrap.runtime.clone();
+        rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(work).await;
+            if let Ok(val) = res {
+                let _ = slint::invoke_from_event_loop(move || on_done(val));
+            }
+        });
+    } else {
+        let val = work();
+        on_done(val);
+    }
+}
 
 pub fn wire_i18n_callback(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     let i18n = Arc::clone(&bootstrap.i18n);
-    R3xI18n::get(ui).on_lookup(move |_rev, key| i18n.t(key.as_str()).into());
+    R3xI18n::get(ui).on_lookup(move |_rev, key| i18n.t_shared(key.as_str()));
 }
 
 fn sync_i18n_ui(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>, lang: &Language) {
-    let active = bootstrap.i18n.set_language(lang);
-    R3xAppState::get(ui).set_language_code(lang.code().into());
+    let (active, changed) = bootstrap.i18n.set_language(lang);
+    let state = R3xAppState::get(ui);
+    let target_code = lang.code();
+    if state.get_language_code().as_str() != target_code {
+        state.set_language_code(target_code.into());
+    }
     let i18n_ui = R3xI18n::get(ui);
-    i18n_ui.set_locale(active.into());
-    i18n_ui.set_rev(i18n_ui.get_rev().wrapping_add(1));
+    if changed || i18n_ui.get_locale().as_str() != active {
+        i18n_ui.set_locale(active.into());
+        i18n_ui.set_rev(i18n_ui.get_rev().wrapping_add(1));
+    }
 }
 
 pub(crate) fn clean_display_name(raw: &str) -> String {
@@ -118,10 +179,11 @@ fn human_core_description(
     }
 }
 
-fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn copy_text_to_clipboard(text: &str, sensitive: bool) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        crate::android_jni::copy_to_clipboard(text).map_err(|e| e.to_string())
+        crate::android_jni::copy_to_clipboard(text, sensitive).map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -145,18 +207,96 @@ fn read_text_from_clipboard() -> Result<String, String> {
 }
 
 #[cfg(target_os = "android")]
-fn terminate_android_tun_bridge(bootstrap: &AppBootstrap) {
-    if let Some(bridge) = bootstrap.android_tun_bridge.lock().take() {
-        let _ = bridge.terminate();
+async fn terminate_android_tun_bridge_async(bootstrap: &AppBootstrap) {
+    let bridge = bootstrap.android_tun_bridge.lock().take();
+    if let Some(bridge) = bridge {
+        let _ = bridge.terminate().await;
     }
     crate::android_jni::request_stop_vpn();
+}
+
+#[cfg(target_os = "android")]
+fn terminate_android_tun_bridge(bootstrap: &AppBootstrap) {
+    if let Some(bridge) = bootstrap.android_tun_bridge.lock().take() {
+        bootstrap.runtime.spawn(async move {
+            let _ = bridge.terminate().await;
+        });
+    }
+    crate::android_jni::request_stop_vpn();
+}
+
+fn active_local_proxy_url(bootstrap: &AppBootstrap) -> Option<String> {
+    if !matches!(
+        bootstrap.engine.connection_state(),
+        ConnectionState::Connected
+    ) {
+        return None;
+    }
+    let session = bootstrap.engine.current_session()?;
+    session
+        .local_http_port
+        .map(|p| format!("http://127.0.0.1:{p}"))
+}
+
+fn resolve_selected_profile(bootstrap: &AppBootstrap, settings: &AppSettings) -> Option<Profile> {
+    if let Some(id) = settings.selected_profile_id
+        && let Ok(Some(prof)) = bootstrap.db.get_profile(id)
+    {
+        return Some(prof);
+    }
+    bootstrap.db.get_first_profile().ok().flatten()
+}
+
+fn update_and_save_settings<F>(bootstrap: &AppBootstrap, f: F) -> Result<AppSettings, R3xError>
+where
+    F: FnOnce(&mut AppSettings),
+{
+    let mut settings = bootstrap.db.load_settings()?;
+    f(&mut settings);
+    bootstrap.db.save_settings(&settings)?;
+    bootstrap.telemetry_interval_ms.store(
+        settings.performance_profile.telemetry_interval_ms(),
+        Ordering::Release,
+    );
+    *bootstrap.cached_settings.write() = settings.clone();
+    Ok(settings)
+}
+
+fn auto_select_first_profile_if_missing(bootstrap: &AppBootstrap) {
+    let cur = bootstrap.cached_settings.read().selected_profile_id;
+    let has_valid = cur
+        .and_then(|id| bootstrap.db.get_profile(id).ok().flatten())
+        .is_some();
+    if !has_valid && let Ok(Some(first)) = bootstrap.db.get_first_profile() {
+        let _ = update_and_save_settings(bootstrap, |s| {
+            s.selected_profile_id = Some(first.id);
+        });
+    }
+}
+
+fn find_matching_subscription_by_url(
+    bootstrap: &AppBootstrap,
+    raw_url: &str,
+) -> Option<r3x_domain::Subscription> {
+    let normalized = Url::parse(raw_url.trim()).ok()?;
+    let target_str = normalized.as_str();
+    let subs = bootstrap.db.list_subscriptions().ok()?;
+    subs.into_iter().find(|sub| {
+        matches!(
+            &sub.source,
+            SubscriptionImportSource::RemoteUrl { url }
+            if Url::parse(url.trim()).ok().is_some_and(|u| u.as_str() == target_str)
+        )
+    })
 }
 
 fn localize_doctor_result(r: &DiagnosticResult, i18n: &I18nManager) -> (String, String) {
     let s = r.summary.as_str();
     let summary = match r.check_id {
         DiagnosticCheckId::InternetConnectivity => {
-            if s.starts_with("TCP connectivity verified") {
+            if s.starts_with("Tunnel HTTP connectivity verified") {
+                i18n.t("doctor.sum_internet_tunnel_ok")
+            } else if s.starts_with("TCP connectivity verified") {
                 i18n.t("doctor.sum_internet_ok")
             } else if s.starts_with("Timed out") {
                 i18n.t("doctor.sum_internet_timeout")
@@ -178,7 +318,9 @@ fn localize_doctor_result(r: &DiagnosticResult, i18n: &I18nManager) -> (String, 
         DiagnosticCheckId::ServerReachability => {
             if s == "No server profile selected" {
                 i18n.t("doctor.sum_reach_none")
-            } else if s.starts_with("TCP handshake succeeded") {
+            } else if s.starts_with("Direct pre-tunnel TCP handshake succeeded")
+                || s.starts_with("TCP handshake succeeded")
+            {
                 i18n.t("doctor.sum_reach_ok")
             } else if s.starts_with("TCP connect") && s.contains("timed out") {
                 i18n.t("doctor.sum_reach_timeout")
@@ -387,8 +529,12 @@ fn core_id_from_error_text(raw: &str) -> String {
 }
 
 fn refresh_engine_cores(bootstrap: &AppBootstrap) -> Vec<ActiveCoreRecord> {
+    bootstrap.core_manager.invalidate_cache();
     let installed_cores = bootstrap.core_manager.discover_installed();
-    for adapter in create_all_adapters(&bootstrap.core_manager) {
+    for adapter in create_all_adapters_with_geo(
+        &installed_cores,
+        Some(bootstrap.core_manager.geo_assets_dir()),
+    ) {
         let installed = installed_cores.contains_key(&adapter.id());
         bootstrap.engine.register_adapter(adapter, installed);
     }
@@ -433,17 +579,25 @@ fn parse_hex_color(raw: &str) -> Option<Color> {
 
 pub fn apply_theme_settings(ui: &MainWindow, mode: ThemeMode, accent: &AccentConfig) {
     let pal = R3xPalette::get(ui);
+    let mut accent_changed = false;
     match accent {
         AccentConfig::CustomHex(hex) => {
             if let Some(c) = parse_hex_color(hex) {
-                pal.set_custom_accent(c);
-                pal.set_custom_accent_enabled(true);
-            } else {
+                if !pal.get_custom_accent_enabled() || pal.get_custom_accent() != c {
+                    pal.set_custom_accent(c);
+                    pal.set_custom_accent_enabled(true);
+                    accent_changed = true;
+                }
+            } else if pal.get_custom_accent_enabled() {
                 pal.set_custom_accent_enabled(false);
+                accent_changed = true;
             }
         }
         AccentConfig::Dynamic | AccentConfig::Default => {
-            pal.set_custom_accent_enabled(false);
+            if pal.get_custom_accent_enabled() {
+                pal.set_custom_accent_enabled(false);
+                accent_changed = true;
+            }
         }
     }
 
@@ -453,23 +607,72 @@ pub fn apply_theme_settings(ui: &MainWindow, mode: ThemeMode, accent: &AccentCon
         ThemeMode::Dark => R3xThemeMode::Dark,
         ThemeMode::Amoled => R3xThemeMode::Amoled,
     };
-    R3xThemeController::get(ui).invoke_apply_theme(r3x_mode, true);
+    if accent_changed || pal.get_theme_mode() != r3x_mode {
+        R3xThemeController::get(ui).invoke_apply_theme(r3x_mode, true);
+    }
 }
 
-pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
-    let settings = bootstrap.db.load_settings().unwrap_or_default();
-    let dns = bootstrap.db.load_dns_config().unwrap_or_default();
-    let subs = bootstrap.db.list_subscriptions().unwrap_or_default();
-    let profiles = bootstrap.db.list_profiles().unwrap_or_default();
-    let rules = bootstrap.routing.list_rules_sorted().unwrap_or_default();
-    let rule_sets = bootstrap.routing.list_rule_sets().unwrap_or_default();
-    let history = bootstrap.db.list_connection_history(50).unwrap_or_default();
-    let installed_cores = bootstrap.core_manager.discover_installed();
-    let manifests = default_core_manifests().unwrap_or_default();
+fn latency_tier_for(latency_ms: Option<u32>) -> i32 {
+    match latency_ms {
+        None => 0,
+        Some(ms) if ms <= 120 => 1,
+        Some(ms) if ms <= 280 => 2,
+        Some(_) => 3,
+    }
+}
 
+fn profile_to_row(p: &Profile, selected_id: Option<Uuid>, i18n: &I18nManager) -> ProfileRow {
+    let selected = selected_id.is_some_and(|sid| sid == p.id);
+    let raw_name = p.effective_name();
+    let clean_name = clean_display_name(raw_name);
+    let country_code = p
+        .country_code
+        .clone()
+        .or_else(|| infer_country_code(raw_name))
+        .unwrap_or_else(|| "XX".to_owned());
+    let allow_insecure = match &p.security {
+        SecurityConfig::Tls(t) => t.allow_insecure,
+        _ => false,
+    };
+    ProfileRow {
+        id: p.id.to_string().into(),
+        name: clean_name.into(),
+        protocol: p.protocol.protocol_type.display_name().into(),
+        transport: p.transport.label().into(),
+        security_label: p.security.label().into(),
+        server_display: format!(
+            "{}:{}",
+            Redactor::redact_str(&p.endpoint.host),
+            p.endpoint.port
+        )
+        .into(),
+        country_code: country_code.into(),
+        latency_text: p
+            .latency_ms
+            .map(|ms| i18n.tf("servers.ms_val", &[("ms", &ms.to_string())]))
+            .unwrap_or_else(|| "—".to_owned())
+            .into(),
+        latency_ms: p.latency_ms.map(|v| v as i32).unwrap_or(-1),
+        is_favorite: p.favorite,
+        is_selected: selected,
+        allow_insecure,
+        latency_tier: latency_tier_for(p.latency_ms),
+        core_hint: match p.core_preference {
+            CorePreference::Auto => i18n.t("common.auto").into(),
+            CorePreference::Preferred(c) => c.display_name().into(),
+        },
+        subscription_id: match &p.source {
+            ProfileSource::Subscription { subscription_id } => subscription_id.to_string().into(),
+            _ => "".into(),
+        },
+    }
+}
+
+fn sync_settings_ui(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>, settings: &AppSettings) {
     let state = R3xAppState::get(ui);
     sync_i18n_ui(ui, bootstrap, &settings.language);
     let i18n = &bootstrap.i18n;
+    state.set_is_android(cfg!(target_os = "android"));
     #[cfg(target_os = "android")]
     {
         state.set_safe_area_top(crate::android_jni::android_safe_area_top_dp());
@@ -508,19 +711,19 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     state.set_connection_modes(ModelRc::from(Rc::new(VecModel::from(vec![
         SegmentedModeItem {
             id: "tun".into(),
-            label: i18n.t("mode.tun_short").into(),
+            label: i18n.t_shared("mode.tun_short"),
             enabled: true,
             disabled_reason: "".into(),
         },
         SegmentedModeItem {
             id: "proxy".into(),
-            label: i18n.t("mode.proxy_short").into(),
+            label: i18n.t_shared("mode.proxy_short"),
             enabled: true,
             disabled_reason: "".into(),
         },
         SegmentedModeItem {
             id: "mixed".into(),
-            label: i18n.t("mode.mixed_short").into(),
+            label: i18n.t_shared("mode.mixed_short"),
             enabled: true,
             disabled_reason: "".into(),
         },
@@ -556,10 +759,18 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             .into(),
     });
     if state.get_doctor_report_text().is_empty() && !state.get_doctor_running() {
-        state.set_doctor_summary(i18n.t("diag.doctor_summary_idle").into());
+        state.set_doctor_summary(i18n.t_shared("diag.doctor_summary_idle"));
     }
+}
 
-    // Subscriptions
+fn sync_subscriptions_ui(
+    ui: &MainWindow,
+    bootstrap: &Arc<AppBootstrap>,
+    subs: &[r3x_domain::Subscription],
+    profiles: &[Profile],
+) {
+    let state = R3xAppState::get(ui);
+    let i18n = &bootstrap.i18n;
     let sub_rows: Vec<SubscriptionRow> = subs
         .iter()
         .map(|s| {
@@ -665,21 +876,40 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         .collect();
     state.set_subscription_count(sub_rows.len() as i32);
     state.set_subscriptions(ModelRc::from(Rc::new(VecModel::from(sub_rows))));
+}
 
-    // Selected Profile Resolution
+fn sync_profiles_ui(
+    ui: &MainWindow,
+    bootstrap: &Arc<AppBootstrap>,
+    settings: &AppSettings,
+    profiles: &[Profile],
+) {
+    let state = R3xAppState::get(ui);
+    let i18n = &bootstrap.i18n;
+
     let selected_profile = settings
         .selected_profile_id
         .and_then(|id| profiles.iter().find(|p| p.id == id))
         .or_else(|| profiles.first())
         .cloned();
+    let selected_id = selected_profile.as_ref().map(|p| p.id);
+
+    let mut proto_set: BTreeSet<&'static str> = BTreeSet::new();
+    for p in profiles {
+        proto_set.insert(p.protocol.protocol_type.display_name());
+    }
+    let avail_protos: Vec<SharedString> = proto_set.into_iter().map(SharedString::from).collect();
+    state.set_available_protocols(ModelRc::from(Rc::new(VecModel::from(avail_protos))));
 
     let search = state.get_server_search_query().to_ascii_lowercase();
     let fav_only = state.get_server_filter_favorites();
     let sub_filter = state.get_selected_subscription_id().to_string();
+    let proto_filter = state.get_server_protocol_filter().to_string();
 
     let profile_rows: Vec<ProfileRow> = profiles
         .iter()
         .filter(|p| !fav_only || p.favorite)
+        .filter(|p| proto_filter.is_empty() || p.protocol.protocol_type.display_name() == proto_filter)
         .filter(|p| {
             if sub_filter.is_empty() {
                 true
@@ -700,46 +930,16 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                         .contains(&search)
             }
         })
-        .map(|p| {
-            let selected = selected_profile.as_ref().is_some_and(|sp| sp.id == p.id);
-            let raw_name = p.effective_name();
-            let clean_name = clean_display_name(raw_name);
-            let country_code = p
-                .country_code
-                .clone()
-                .or_else(|| infer_country_code(raw_name))
-                .unwrap_or_else(|| "XX".to_owned());
-            ProfileRow {
-                id: p.id.to_string().into(),
-                name: clean_name.into(),
-                protocol: p.protocol.protocol_type.display_name().into(),
-                transport: p.transport.label().into(),
-                security_label: p.security.label().into(),
-                server_display: format!("{}:{}", Redactor::redact_str(&p.endpoint.host), p.endpoint.port).into(),
-                country_code: country_code.into(),
-                latency_text: p
-                    .latency_ms
-                    .map(|ms| i18n.tf("servers.ms_val", &[("ms", &ms.to_string())]))
-                    .unwrap_or_else(|| "—".to_owned())
-                    .into(),
-                latency_ms: p.latency_ms.map(|v| v as i32).unwrap_or(-1),
-                is_favorite: p.favorite,
-                is_selected: selected,
-                core_hint: match p.core_preference {
-                    CorePreference::Auto => i18n.t("common.auto").into(),
-                    CorePreference::Preferred(c) => c.display_name().into(),
-                },
-                subscription_id: match &p.source {
-                    ProfileSource::Subscription { subscription_id } => {
-                        subscription_id.to_string().into()
-                    }
-                    _ => "".into(),
-                },
-            }
-        })
+        .map(|p| profile_to_row(p, selected_id, i18n))
         .collect();
+
     state.set_profile_count(profiles.len() as i32);
-    state.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
+    let existing = state.get_profiles();
+    if let Some(vec_model) = existing.as_any().downcast_ref::<VecModel<ProfileRow>>() {
+        vec_model.set_vec(profile_rows);
+    } else {
+        state.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
+    }
 
     if let Some(ref sp) = selected_profile {
         let sp_raw_name = sp.effective_name();
@@ -775,13 +975,22 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     } else {
         state.set_has_selected_server(false);
         state.set_selected_profile_id("".into());
-        state.set_server_name(i18n.t("home.no_server").into());
-        state.set_server_subtitle(i18n.t("home.no_server_sub").into());
+        state.set_server_name(i18n.t_shared("home.no_server"));
+        state.set_server_subtitle(i18n.t_shared("home.no_server_sub"));
         state.set_server_flag_code("xx".into());
         state.set_server_latency("—".into());
     }
+}
 
-    // Routing & DNS
+fn sync_routing_ui(
+    ui: &MainWindow,
+    bootstrap: &Arc<AppBootstrap>,
+    rules: &[RoutingRule],
+    rule_sets: &[r3x_domain::RuleSet],
+    dns: &DnsConfig,
+) {
+    let state = R3xAppState::get(ui);
+    let i18n = &bootstrap.i18n;
     let rule_rows: Vec<RoutingRuleRow> = rules
         .iter()
         .map(|r| RoutingRuleRow {
@@ -791,10 +1000,10 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             matcher_summary: format!("{:?}", r.matcher).into(),
             action_label: match r.action {
                 RuleAction::Proxy | RuleAction::SelectedProfile(_) => {
-                    i18n.t("routing.action_proxy").into()
+                    i18n.t_shared("routing.action_proxy")
                 }
-                RuleAction::Direct => i18n.t("routing.action_direct").into(),
-                RuleAction::Block => i18n.t("routing.action_block").into(),
+                RuleAction::Direct => i18n.t_shared("routing.action_direct"),
+                RuleAction::Block => i18n.t_shared("routing.action_block"),
             },
             priority: r.priority,
             enabled: r.enabled,
@@ -836,8 +1045,15 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         DnsLeakProtectionMode::StrictTunnelOnly => 1,
         DnsLeakProtectionMode::FakeIp => 2,
     });
+}
 
-    // Connection history
+fn sync_history_ui(
+    ui: &MainWindow,
+    bootstrap: &Arc<AppBootstrap>,
+    history: &[ConnectionHistoryEntry],
+) {
+    let state = R3xAppState::get(ui);
+    let i18n = &bootstrap.i18n;
     let conn_query = state.get_connections_search().to_ascii_lowercase();
     let hist_rows: Vec<ConnectionRow> = history
         .iter()
@@ -862,7 +1078,7 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             target: clean_display_name(&h.profile_name).into(),
             protocol: human_mode_label(h.mode, i18n).into(),
             rule: if h.disconnect_reason.is_empty() {
-                i18n.t("conn.ended").into()
+                i18n.t_shared("conn.ended")
             } else {
                 h.disconnect_reason.clone().into()
             },
@@ -873,14 +1089,21 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         })
         .collect();
     state.set_connection_history(ModelRc::from(Rc::new(VecModel::from(hist_rows))));
+}
 
-    // Core Manager
+fn sync_cores_ui(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>, settings: &AppSettings) {
+    let state = R3xAppState::get(ui);
+    let i18n = &bootstrap.i18n;
+    let installed_cores = bootstrap.core_manager.discover_installed();
+    let manifests = default_core_manifests_ref().unwrap_or(&[]);
     let is_android = cfg!(target_os = "android");
+
     let core_rows: Vec<CoreRow> = manifests
         .iter()
         .map(|m| {
             let inst = installed_cores.get(&m.id);
-            let preferred = matches!(settings.global_core_preference, CorePreference::Preferred(id) if id == m.id);
+            let preferred =
+                matches!(settings.global_core_preference, CorePreference::Preferred(id) if id == m.id);
             let platforms = m
                 .supported_platforms
                 .iter()
@@ -897,9 +1120,9 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                     .into(),
                 license: m.license.clone().into(),
                 install_status: match inst {
-                    Some(r) if r.is_bundled => i18n.t("cores.bundled").into(),
-                    Some(_) => i18n.t("cores.installed").into(),
-                    None => i18n.t("cores.not_installed").into(),
+                    Some(r) if r.is_bundled => i18n.t_shared("cores.bundled"),
+                    Some(_) => i18n.t_shared("cores.installed"),
+                    None => i18n.t_shared("cores.not_installed"),
                 },
                 is_installed: inst.is_some(),
                 is_bundled: inst.is_some_and(|r| r.is_bundled),
@@ -918,7 +1141,29 @@ pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         .collect();
     state.set_cores(ModelRc::from(Rc::new(VecModel::from(core_rows))));
     sync_selected_core_row(&state);
+}
 
+pub fn sync_all_models(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
+    let settings = bootstrap.db.load_settings().unwrap_or_default();
+    bootstrap.telemetry_interval_ms.store(
+        settings.performance_profile.telemetry_interval_ms(),
+        Ordering::Release,
+    );
+    *bootstrap.cached_settings.write() = settings.clone();
+
+    let dns = bootstrap.db.load_dns_config().unwrap_or_default();
+    let subs = bootstrap.db.list_subscriptions().unwrap_or_default();
+    let profiles = bootstrap.db.list_profiles().unwrap_or_default();
+    let rules = bootstrap.routing.list_rules_sorted().unwrap_or_default();
+    let rule_sets = bootstrap.routing.list_rule_sets().unwrap_or_default();
+    let history = bootstrap.db.list_connection_history(50).unwrap_or_default();
+
+    sync_settings_ui(ui, bootstrap, &settings);
+    sync_subscriptions_ui(ui, bootstrap, &subs, &profiles);
+    sync_profiles_ui(ui, bootstrap, &settings, &profiles);
+    sync_routing_ui(ui, bootstrap, &rules, &rule_sets, &dns);
+    sync_history_ui(ui, bootstrap, &history);
+    sync_cores_ui(ui, bootstrap, &settings);
     sync_connection_and_telemetry_ui(ui, bootstrap);
     sync_logs_to_ui(ui, bootstrap);
 }
@@ -935,9 +1180,24 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
     let conn_state = bootstrap.engine.connection_state();
     let session = bootstrap.engine.current_session();
     let installed_count = bootstrap.engine.installed_cores().len();
+    let paused = bootstrap.vpn_paused.load(Ordering::Acquire);
+    state.set_vpn_paused(paused && !matches!(conn_state, ConnectionState::Connected));
+
+    let prov_active = bootstrap.provisioning_active.load(Ordering::Acquire);
+    state.set_provisioning_active(prov_active);
+    if prov_active {
+        let (cur, total, lbl) = bootstrap.provisioning_progress.lock().clone();
+        let ratio = if total > 0 {
+            (cur as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        state.set_provisioning_progress(ratio);
+        state.set_provisioning_label(lbl.into());
+    }
 
     #[cfg(target_os = "android")]
-    if !matches!(conn_state, ConnectionState::Connected) && !conn_state.is_busy() {
+    if !matches!(conn_state, ConnectionState::Connected) && !conn_state.is_busy() && !paused {
         let has_stale = bootstrap.android_tun_bridge.lock().is_some();
         if has_stale || crate::android_jni::active_tun_fd().is_some() {
             terminate_android_tun_bridge(bootstrap);
@@ -947,7 +1207,11 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
     match &conn_state {
         ConnectionState::Disconnected => {
             state.set_hero_state(HeroState::Disconnected);
-            state.set_status_label(i18n.t("status.disconnected").into());
+            state.set_status_label(if paused {
+                i18n.t_shared("status.paused")
+            } else {
+                i18n.t_shared("status.disconnected")
+            });
             state.set_session_timer("00:00:00".into());
             state.set_missing_core_id("".into());
             state.set_show_proxy_switch_hint(false);
@@ -955,14 +1219,17 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
                 .set_active_connections(ModelRc::from(Rc::new(VecModel::from(
                     Vec::<ConnectionRow>::new(),
                 ))));
-            if state.get_has_selected_server() {
-                state.set_hero_title(i18n.t("home.ready_title").into());
-                state.set_hero_subtitle(i18n.t("home.ready_sub").into());
+            if paused {
+                state.set_hero_title(state.get_server_name());
+                state.set_hero_subtitle(i18n.t_shared("home.vpn_paused_sub"));
+            } else if state.get_has_selected_server() {
+                state.set_hero_title(i18n.t_shared("home.ready_title"));
+                state.set_hero_subtitle(i18n.t_shared("home.ready_sub"));
             } else {
-                state.set_hero_title(i18n.t("home.empty_title").into());
-                state.set_hero_subtitle(i18n.t("home.empty_sub").into());
+                state.set_hero_title(i18n.t_shared("home.empty_title"));
+                state.set_hero_subtitle(i18n.t_shared("home.empty_sub"));
             }
-            state.set_active_core_name(i18n.t("home.ready_cores").into());
+            state.set_active_core_name(i18n.t_shared("home.ready_cores"));
             state.set_active_core_subtitle(if installed_count > 0 {
                 i18n.tf(
                     "home.ready_cores_count",
@@ -970,37 +1237,34 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
                 )
                 .into()
             } else {
-                i18n.t("home.no_cores_installed").into()
+                i18n.t_shared("home.no_cores_installed")
             });
-            state.set_active_core_badge(
-                if installed_count > 0 {
-                    i18n.t("common.ready")
-                } else {
-                    i18n.t("home.need_core_badge")
-                }
-                .into(),
-            );
-            state.set_active_sockets_value(i18n.t("home.no_active_conns").into());
-            state.set_active_sockets_detail(i18n.t("home.connect_to_view").into());
+            state.set_active_core_badge(if installed_count > 0 {
+                i18n.t_shared("common.ready")
+            } else {
+                i18n.t_shared("home.need_core_badge")
+            });
+            state.set_active_sockets_value(i18n.t_shared("home.no_active_conns"));
+            state.set_active_sockets_detail(i18n.t_shared("home.connect_to_view"));
             if !state.get_has_traffic_data() {
-                let idle_lbl = i18n.t("common.idle");
-                state.set_download_total(idle_lbl.clone().into());
-                state.set_upload_total(idle_lbl.into());
+                let idle_lbl = i18n.t_shared("common.idle");
+                state.set_download_total(idle_lbl.clone());
+                state.set_upload_total(idle_lbl);
                 let qv = state.get_quality_value().to_string();
                 if !qv.chars().any(|c| c.is_ascii_digit()) && !qv.ends_with("...") {
                     state.set_quality_value("—".into());
-                    state.set_quality_detail(i18n.t("home.quality_untested").into());
+                    state.set_quality_detail(i18n.t_shared("home.quality_untested"));
                 }
                 let cur_ip = state.get_external_ip().to_string();
                 if cur_ip.trim().parse::<std::net::IpAddr>().is_err() && !cur_ip.ends_with("...") {
-                    state.set_external_ip(i18n.t("home.ip_not_checked").into());
-                    state.set_external_ip_location(i18n.t("home.ip_tap_refresh").into());
+                    state.set_external_ip(i18n.t_shared("home.ip_not_checked"));
+                    state.set_external_ip_location(i18n.t_shared("home.ip_tap_refresh"));
                 }
             }
         }
         ConnectionState::Connected => {
             state.set_hero_state(HeroState::Connected);
-            state.set_status_label(i18n.t("status.connected").into());
+            state.set_status_label(i18n.t_shared("status.connected"));
             state.set_missing_core_id("".into());
             state.set_show_proxy_switch_hint(false);
             if let Some(ref s) = session {
@@ -1023,7 +1287,7 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
                     i18n.tf("home.core_running_ver", &[("version", &s.core_version)])
                         .into(),
                 );
-                state.set_active_core_badge(i18n.t("common.active").into());
+                state.set_active_core_badge(i18n.t_shared("common.active"));
 
                 let snap_now = bootstrap.engine.telemetry();
                 let conn_query = state.get_connections_search().to_ascii_lowercase();
@@ -1039,7 +1303,7 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
                         id: s.session_id.to_string().into(),
                         target: clean_profile.into(),
                         protocol: mode_lbl.into(),
-                        rule: i18n.t("conn.active_tunnel").into(),
+                        rule: i18n.t_shared("conn.active_tunnel"),
                         core_name: s.core_id.display_name().into(),
                         down_text: snap_now
                             .total_down_bytes
@@ -1061,56 +1325,61 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
         }
         ConnectionState::Error { code, message } => {
             state.set_hero_state(HeroState::Error);
-            state.set_status_label(i18n.t("status.error").into());
+            state.set_status_label(i18n.t_shared("status.error"));
             state.set_error_code(code.into());
             state.set_error_message(message.into());
         }
         busy => {
             state.set_hero_state(HeroState::Busy);
             let busy_label = match busy {
-                ConnectionState::Preparing => i18n.t("status.preparing"),
-                ConnectionState::Validating => i18n.t("status.validating"),
-                ConnectionState::StartingCore => i18n.t("status.starting_core"),
-                ConnectionState::EstablishingTunnel => i18n.t("status.establishing_tunnel"),
-                ConnectionState::Connecting => i18n.t("status.connecting"),
-                ConnectionState::Disconnecting => i18n.t("status.disconnecting"),
-                ConnectionState::Reconnecting { .. } => i18n.t("status.reconnecting"),
-                _ => i18n.t("status.busy"),
+                ConnectionState::Preparing => i18n.t_shared("status.preparing"),
+                ConnectionState::Validating => i18n.t_shared("status.validating"),
+                ConnectionState::StartingCore => i18n.t_shared("status.starting_core"),
+                ConnectionState::EstablishingTunnel => i18n.t_shared("status.establishing_tunnel"),
+                ConnectionState::Connecting => i18n.t_shared("status.connecting"),
+                ConnectionState::Disconnecting => i18n.t_shared("status.disconnecting"),
+                ConnectionState::Reconnecting { .. } => i18n.t_shared("status.reconnecting"),
+                _ => i18n.t_shared("status.busy"),
             };
-            state.set_status_label(busy_label.into());
+            state.set_status_label(busy_label);
         }
     }
 
-    let core_pid = None;
-    let res_sample = bootstrap.telemetry.sample_resources(core_pid);
-    state.set_ui_ram_text(
-        res_sample
-            .ui_rss_bytes
-            .map(format_bytes)
-            .unwrap_or_else(|| "N/A".to_owned())
-            .into(),
-    );
-    state.set_ui_cpu_text(
-        res_sample
-            .ui_cpu_pct
-            .map(|c| format!("{c:.1}%"))
-            .unwrap_or_else(|| "N/A".to_owned())
-            .into(),
-    );
+    // Only pay sysinfo process sampling when Diagnostics -> Monitor is actually visible
+    let viewing_monitor = state.get_current_nav() == 5 && state.get_diagnostics_tab() == 0;
+    if viewing_monitor {
+        let res_sample = bootstrap.telemetry.sample_resources(None);
+        state.set_ui_ram_text(
+            res_sample
+                .ui_rss_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "N/A".to_owned())
+                .into(),
+        );
+        state.set_ui_cpu_text(
+            res_sample
+                .ui_cpu_pct
+                .map(|c| format!("{c:.1}%"))
+                .unwrap_or_else(|| "N/A".to_owned())
+                .into(),
+        );
+    }
 
     let snap = bootstrap.engine.telemetry();
-    state.set_core_ram_text(
-        snap.core_rss_bytes
-            .map(format_bytes)
-            .unwrap_or_else(|| "N/A".to_owned())
-            .into(),
-    );
-    state.set_core_cpu_text(
-        snap.core_cpu_pct
-            .map(|c| format!("{c:.1}%"))
-            .unwrap_or_else(|| "N/A".to_owned())
-            .into(),
-    );
+    if viewing_monitor {
+        state.set_core_ram_text(
+            snap.core_rss_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "N/A".to_owned())
+                .into(),
+        );
+        state.set_core_cpu_text(
+            snap.core_cpu_pct
+                .map(|c| format!("{c:.1}%"))
+                .unwrap_or_else(|| "N/A".to_owned())
+                .into(),
+        );
+    }
 
     if matches!(conn_state, ConnectionState::Connected) {
         let down = snap.down_bps.unwrap_or(0);
@@ -1137,41 +1406,46 @@ pub fn sync_connection_and_telemetry_ui(ui: &MainWindow, bootstrap: &Arc<AppBoot
                 .into(),
         );
         let sock_cnt = snap.active_connections.unwrap_or(0);
-        state.set_active_sockets_value(
-            if sock_cnt == 0 {
-                i18n.t("home.tunnel_active")
-            } else {
-                i18n.tf("home.active_count", &[("count", &sock_cnt.to_string())])
-            }
-            .into(),
-        );
-        state.set_active_sockets_detail(i18n.t("home.tap_for_details").into());
+        state.set_active_sockets_value(if sock_cnt == 0 {
+            i18n.t_shared("home.tunnel_active")
+        } else {
+            i18n.tf("home.active_count", &[("count", &sock_cnt.to_string())])
+                .into()
+        });
+        state.set_active_sockets_detail(i18n.t_shared("home.tap_for_details"));
     }
 
-    let range = match state.get_monitoring_range_index() {
-        1 => TimeRange::FiveMin,
-        2 => TimeRange::FifteenMin,
-        3 => TimeRange::OneHour,
-        _ => TimeRange::OneMin,
-    };
-    let samples = bootstrap.telemetry.traffic_for_range(range);
-    if samples.len() >= 2 {
-        let downs: Vec<f64> = samples.iter().map(|s| s.down_bps as f64).collect();
-        let ups: Vec<f64> = samples.iter().map(|s| s.up_bps as f64).collect();
-        let max_v = downs
-            .iter()
-            .chain(ups.iter())
-            .copied()
-            .fold(1024.0_f64, f64::max);
-        state.set_has_traffic_data(true);
-        state.set_download_stroke_path(build_line_path(&downs, 600.0, 180.0, Some(max_v)).into());
-        state.set_download_fill_path(build_area_path(&downs, 600.0, 180.0, Some(max_v)).into());
-        state.set_upload_stroke_path(build_line_path(&ups, 600.0, 180.0, Some(max_v)).into());
-    } else {
-        state.set_has_traffic_data(false);
-        state.set_download_stroke_path("".into());
-        state.set_download_fill_path("".into());
-        state.set_upload_stroke_path("".into());
+    // Build SVG chart paths only when traffic history has points and user is on Home or Monitor
+    let cur_nav = state.get_current_nav();
+    let show_chart = cur_nav == 0 || viewing_monitor;
+    if show_chart {
+        let range = match state.get_monitoring_range_index() {
+            1 => TimeRange::FiveMin,
+            2 => TimeRange::FifteenMin,
+            3 => TimeRange::OneHour,
+            _ => TimeRange::OneMin,
+        };
+        let samples = bootstrap.telemetry.traffic_for_range(range);
+        if samples.len() >= 2 {
+            let downs: Vec<f64> = samples.iter().map(|s| s.down_bps as f64).collect();
+            let ups: Vec<f64> = samples.iter().map(|s| s.up_bps as f64).collect();
+            let max_v = downs
+                .iter()
+                .chain(ups.iter())
+                .copied()
+                .fold(1024.0_f64, f64::max);
+            let (dl_line, dl_area) = build_line_and_area_paths(&downs, 600.0, 180.0, Some(max_v));
+            let (ul_line, _) = build_line_and_area_paths(&ups, 600.0, 180.0, Some(max_v));
+            state.set_has_traffic_data(true);
+            state.set_download_stroke_path(dl_line.into());
+            state.set_download_fill_path(dl_area.into());
+            state.set_upload_stroke_path(ul_line.into());
+        } else if state.get_has_traffic_data() {
+            state.set_has_traffic_data(false);
+            state.set_download_stroke_path("".into());
+            state.set_download_fill_path("".into());
+            state.set_upload_stroke_path("".into());
+        }
     }
 }
 
@@ -1186,7 +1460,7 @@ pub fn sync_logs_to_ui(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     };
     let query = state.get_log_search().to_ascii_lowercase();
     let entries = bootstrap.logs.recent(cat, 250);
-    state.set_log_entry_count(bootstrap.logs.recent(None, 5000).len() as i32);
+    state.set_log_entry_count(bootstrap.logs.len(None) as i32);
 
     let rows: Vec<LogRow> = entries
         .into_iter()
@@ -1222,10 +1496,514 @@ fn core_id_from_slug(slug: &str) -> Option<CoreId> {
     serde_json::from_str(&format!("\"{}\"", slug.trim())).ok()
 }
 
+fn push_android_state(bootstrap: &AppBootstrap) {
+    #[cfg(target_os = "android")]
+    {
+        let conn = bootstrap.engine.connection_state();
+        let paused = bootstrap.vpn_paused.load(Ordering::Acquire);
+        let settings = bootstrap.cached_settings.read().clone();
+        let selected_name = resolve_selected_profile(bootstrap, &settings)
+            .map(|p| clean_display_name(p.effective_name()))
+            .unwrap_or_else(|| "R3X".to_owned());
+
+        match conn {
+            ConnectionState::Connected => {
+                if let Some(s) = bootstrap.engine.current_session() {
+                    let snap = bootstrap.engine.telemetry();
+                    let speed = format!(
+                        "↓ {} · ↑ {}",
+                        format_rate_mbps(snap.down_bps.unwrap_or(0)),
+                        format_rate_mbps(snap.up_bps.unwrap_or(0))
+                    );
+                    let srv = clean_display_name(&s.profile_name);
+                    crate::android_jni::update_vpn_ui_state(
+                        "connected",
+                        &srv,
+                        s.core_id.display_name(),
+                        &speed,
+                        false,
+                        s.started_at.timestamp_millis(),
+                    );
+                }
+            }
+            ConnectionState::Disconnected if paused => {
+                crate::android_jni::update_vpn_ui_state(
+                    "paused",
+                    &selected_name,
+                    "",
+                    &bootstrap.i18n.t("status.paused"),
+                    true,
+                    0,
+                );
+            }
+            ConnectionState::Disconnected | ConnectionState::Error { .. } => {
+                crate::android_jni::update_vpn_ui_state(
+                    "disconnected",
+                    &selected_name,
+                    "",
+                    &bootstrap.i18n.t("status.disconnected"),
+                    false,
+                    0,
+                );
+            }
+            _ => {
+                crate::android_jni::update_vpn_ui_state(
+                    "connecting",
+                    &selected_name,
+                    "",
+                    &bootstrap.i18n.t("status.connecting"),
+                    false,
+                    0,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = bootstrap;
+}
+
+async fn disconnect_active_tunnel(bootstrap: &AppBootstrap, mark_paused: bool) {
+    bootstrap.vpn_paused.store(mark_paused, Ordering::Release);
+    #[cfg(target_os = "android")]
+    terminate_android_tun_bridge_async(bootstrap).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Err(err) = bootstrap.proxy_manager.lock().disable_and_restore() {
+            bootstrap.logs.record(
+                LogCategory::Network,
+                LogLevel::Warn,
+                "r3x-proxy",
+                format!("Failed restoring system proxy cleanly: {err}"),
+            );
+        }
+    }
+    let _ = bootstrap.engine.disconnect().await;
+    push_android_state(bootstrap);
+}
+
+fn spawn_connect_flow(u: slint::Weak<MainWindow>, b: Arc<AppBootstrap>, ops: Arc<Mutex<OpTokens>>) {
+    let cur = b.engine.connection_state();
+    if matches!(cur, ConnectionState::Connected) || cur.is_busy() {
+        b.engine.cancel_pending();
+        let b_bg = Arc::clone(&b);
+        let u_bg = u.clone();
+        b.runtime.spawn(async move {
+            disconnect_active_tunnel(&b_bg, false).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = u_bg.upgrade() {
+                    sync_all_models(&w, &b_bg);
+                }
+            });
+        });
+        return;
+    }
+
+    b.vpn_paused.store(false, Ordering::Release);
+    let settings = b.db.load_settings().unwrap_or_default();
+    let Some(profile) = resolve_selected_profile(&b, &settings) else {
+        if let Some(w) = u.upgrade() {
+            R3xAppState::get(&w).set_current_nav(1);
+        }
+        return;
+    };
+    let dns = b.db.load_dns_config().unwrap_or_default();
+    let rules = b.routing.list_rules_sorted().unwrap_or_default();
+    let op_cancel = next_op_token(&mut ops.lock().connect, &b.shutdown_token);
+    let b_bg = Arc::clone(&b);
+    let u_bg = u.clone();
+    b.runtime.spawn(async move {
+        #[cfg(target_os = "android")]
+        terminate_android_tun_bridge_async(&b_bg).await;
+
+        if op_cancel.is_cancelled() {
+            return;
+        }
+
+        let prof_name = clean_display_name(profile.effective_name());
+        let primary_dns = dns.primary.address.clone();
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+        let mut res = b_bg
+            .engine
+            .connect(ConnectRequest {
+                profile,
+                subscription_preference: CorePreference::Auto,
+                global_preference: settings.global_core_preference,
+                mode: settings.preferred_connection_mode,
+                dns,
+                routing_rules: rules,
+                tun_fd: None,
+            })
+            .await;
+
+        #[cfg(not(target_os = "android"))]
+        if let Ok(ref session) = res
+            && matches!(
+                settings.preferred_connection_mode,
+                ConnectionMode::SystemProxy | ConnectionMode::Mixed
+            )
+            && let Some(http_port) = session.local_http_port.or(Some(settings.mixed_port))
+        {
+            let proxy_res = b_bg.proxy_manager.lock().enable_loopback(http_port);
+            if let Err(err) = proxy_res {
+                let _ = b_bg.engine.disconnect().await;
+                res = Err(err);
+            }
+        }
+
+        #[cfg(target_os = "android")]
+        if let Ok(ref session) = res
+            && matches!(
+                settings.preferred_connection_mode,
+                ConnectionMode::Tun | ConnectionMode::Mixed
+            )
+        {
+            let notify = crate::android_jni::vpn_state_notify();
+            let dns_param = if primary_dns.contains('.') && !primary_dns.contains('/') {
+                primary_dns.clone()
+            } else {
+                "1.1.1.1".to_owned()
+            };
+            let setup_res: Result<(), R3xError> = async {
+                let mut tun_fd = crate::android_jni::take_active_tun_fd();
+                if tun_fd.is_none() {
+                    crate::android_jni::clear_vpn_consent_denied();
+                    crate::android_jni::request_start_vpn(
+                        &dns_param,
+                        settings.kill_switch,
+                        &prof_name,
+                        session.core_id.display_name(),
+                    )?;
+                    let wait_res = tokio::time::timeout(Duration::from_secs(45), async {
+                        loop {
+                            if let Some(fd) = crate::android_jni::take_active_tun_fd() {
+                                return Some(fd);
+                            }
+                            if crate::android_jni::is_vpn_consent_denied()
+                                || op_cancel.is_cancelled()
+                            {
+                                return None;
+                            }
+                            notify.notified().await;
+                        }
+                    })
+                    .await;
+                    tun_fd = wait_res.ok().flatten();
+                }
+                let tun_fd = tun_fd.ok_or_else(|| {
+                    R3xError::SecurityViolation(b_bg.i18n.t("err.android_vpn_denied"))
+                })?;
+
+                let tun2socks_bin = crate::android_jni::android_native_lib_dir()
+                    .map(|d| d.join("libtun2socks.so"))
+                    .filter(|p| p.exists())
+                    .ok_or_else(|| {
+                        crate::android_jni::close_tun_fd(tun_fd);
+                        R3xError::CoreProcessFailed {
+                            core: "tun2socks".to_owned(),
+                            reason: "bundled libtun2socks.so not found in native library dir"
+                                .to_owned(),
+                        }
+                    })?;
+                let socks_port = session.local_socks_port.unwrap_or(settings.socks_port);
+                let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<r3x_domain::LogEntry>(128);
+                let logs_ref = Arc::clone(&b_bg.logs);
+                tokio::spawn(async move {
+                    while let Some(entry) = log_rx.recv().await {
+                        logs_ref.push_entry(entry);
+                    }
+                });
+                let args = vec![
+                    "--device".to_owned(),
+                    format!("fd://{tun_fd}"),
+                    "--proxy".to_owned(),
+                    format!("socks5://127.0.0.1:{socks_port}"),
+                    "--mtu".to_owned(),
+                    "1500".to_owned(),
+                    "--loglevel".to_owned(),
+                    "warn".to_owned(),
+                ];
+                let spawn_res = r3x_cores::SupervisedProcess::spawn_with_inherited_fd(
+                    session.core_id,
+                    &tun2socks_bin,
+                    &args,
+                    &b_bg.paths.cache_dir,
+                    log_tx,
+                    Some(tun_fd),
+                );
+                // Close parent's dup FD whether child succeeded (it inherited a copy) or failed
+                crate::android_jni::close_tun_fd(tun_fd);
+                let proc_handle = Arc::new(spawn_res?);
+                crate::android_jni::set_tun_bridge_active(true);
+
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if !proc_handle.is_alive() {
+                    crate::android_jni::set_tun_bridge_active(false);
+                    return Err(R3xError::CoreProcessFailed {
+                        core: "tun2socks".to_owned(),
+                        reason: "Android TUN bridge exited right after startup".to_owned(),
+                    });
+                }
+                b_bg.logs.record(
+                    LogCategory::Network,
+                    LogLevel::Info,
+                    "tun2socks",
+                    format!("Bridged Android tun0 -> socks5://127.0.0.1:{socks_port}"),
+                );
+                *b_bg.android_tun_bridge.lock() = Some(proc_handle);
+                Ok(())
+            }
+            .await;
+
+            if let Err(err) = setup_res {
+                terminate_android_tun_bridge_async(&b_bg).await;
+                let _ = b_bg.engine.disconnect().await;
+                res = Err(err);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (&prof_name, &primary_dns);
+
+        push_android_state(&b_bg);
+        let installed_now = b_bg.core_manager.discover_installed();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = u_bg.upgrade() {
+                sync_all_models(&w, &b_bg);
+                if let Err(err) = res {
+                    let st = R3xAppState::get(&w);
+                    st.set_hero_state(HeroState::Error);
+                    st.set_error_code(err.code().into());
+                    let raw_msg = err.to_string();
+                    let slug = match &err {
+                        R3xError::CoreNotInstalled(c) => core_id_from_error_text(c),
+                        R3xError::CoreIncompatible { core, .. } => {
+                            let candidate = core_id_from_error_text(core);
+                            let is_inst = core_id_from_slug(&candidate)
+                                .is_some_and(|cid| installed_now.contains_key(&cid));
+                            if is_inst { String::new() } else { candidate }
+                        }
+                        _ => String::new(),
+                    };
+                    let proxy_hint = raw_msg.to_ascii_lowercase().contains("proxy");
+                    let display_msg = match &err {
+                        R3xError::CoreNotInstalled(core) => {
+                            b_bg.i18n.tf("err.core_not_installed", &[("core", core)])
+                        }
+                        R3xError::CoreIncompatible { core, reason } => b_bg.i18n.tf(
+                            "err.core_incompatible",
+                            &[("core", core), ("reason", reason)],
+                        ),
+                        _ => raw_msg,
+                    };
+                    st.set_missing_core_id(slug.into());
+                    st.set_show_proxy_switch_hint(proxy_hint);
+                    st.set_error_message(display_msg.into());
+                }
+            }
+        });
+    });
+}
+
+fn spawn_pause_or_resume(
+    u: slint::Weak<MainWindow>,
+    b: Arc<AppBootstrap>,
+    ops: Arc<Mutex<OpTokens>>,
+) {
+    let cur = b.engine.connection_state();
+    if matches!(cur, ConnectionState::Connected) || cur.is_busy() {
+        let b_bg = Arc::clone(&b);
+        let u_bg = u.clone();
+        b.runtime.spawn(async move {
+            disconnect_active_tunnel(&b_bg, true).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = u_bg.upgrade() {
+                    sync_all_models(&w, &b_bg);
+                }
+            });
+        });
+    } else if b.vpn_paused.load(Ordering::Acquire) {
+        spawn_connect_flow(u, b, ops);
+    }
+}
+
+fn set_provisioning_ui_progress(
+    u: &slint::Weak<MainWindow>,
+    b: &Arc<AppBootstrap>,
+    active: bool,
+    cur: u32,
+    total: u32,
+    label: String,
+) {
+    b.provisioning_active.store(active, Ordering::Release);
+    *b.provisioning_progress.lock() = (cur, total, label.clone());
+    #[cfg(target_os = "android")]
+    crate::android_jni::update_provisioning_progress(active, cur as i32, total as i32, &label);
+
+    let u_ui = u.clone();
+    let ratio = if total > 0 {
+        (cur as f32 / total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = u_ui.upgrade() {
+            let st = R3xAppState::get(&w);
+            st.set_provisioning_active(active);
+            st.set_provisioning_progress(ratio);
+            st.set_provisioning_label(label.into());
+        }
+    });
+}
+
+/// First-launch background asset & desktop-core provisioning worker.
+/// Bundled `Xray-core` and `sing-box` are immediately ready without waiting on this task.
+pub fn start_background_provisioning(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
+    if !has_active_event_loop() {
+        return;
+    }
+    let u = ui.as_weak();
+    let b = Arc::clone(bootstrap);
+    let cancel = bootstrap.shutdown_token.child_token();
+
+    bootstrap.runtime.spawn(async move {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+
+        let need_geo = !b.core_manager.has_geo_assets();
+        let extra_cores: Vec<CoreId> = if platform_allows_downloaded_exec() {
+            let installed = b.core_manager.discover_installed();
+            [
+                CoreId::Mihomo,
+                CoreId::Hysteria2,
+                CoreId::Mieru,
+                CoreId::ShadowsocksRust,
+                CoreId::V2Fly,
+                CoreId::Juicity,
+                CoreId::Brook,
+            ]
+            .into_iter()
+            .filter(|id| !installed.contains_key(id) && supports_auto_download(*id))
+            .collect()
+        } else {
+            Vec::new()
+        };
+
+        if !need_geo && extra_cores.is_empty() {
+            return;
+        }
+
+        let total_steps = (if need_geo { 100 } else { 0 }) + (extra_cores.len() as u32 * 100);
+
+        if need_geo && !cancel.is_cancelled() {
+            let label = b.i18n.t("cores.provisioning_geo");
+            set_provisioning_ui_progress(&u, &b, true, 5, total_steps, label.clone());
+            let b_prog = Arc::clone(&b);
+            let u_prog = u.clone();
+            let geo_res =
+                download_geo_assets_with_progress(&b.core_manager, |p: DownloadProgress| {
+                    let step = u32::from(p.percent).min(100);
+                    set_provisioning_ui_progress(
+                        &u_prog,
+                        &b_prog,
+                        true,
+                        step,
+                        total_steps,
+                        format!("{} ({}%)", p.item, p.percent),
+                    );
+                })
+                .await;
+            match geo_res {
+                Ok(()) => {
+                    let _ = refresh_engine_cores(&b);
+                    b.logs.record(
+                        LogCategory::Platform,
+                        LogLevel::Info,
+                        "r3x-provisioner",
+                        "GeoIP and GeoSite routing assets installed in background",
+                    );
+                }
+                Err(err) => {
+                    b.logs.record(
+                        LogCategory::Platform,
+                        LogLevel::Warn,
+                        "r3x-provisioner",
+                        format!("Background GeoIP/GeoSite fetch skipped: {err}"),
+                    );
+                }
+            }
+        }
+
+        let total_cores = extra_cores.len();
+        for (idx, core_id) in extra_cores.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let base = (if need_geo { 100 } else { 0 }) + (idx as u32 * 100);
+            let lbl = b.i18n.tf(
+                "cores.provisioning_core",
+                &[
+                    ("name", core_id.display_name()),
+                    ("cur", &(idx + 1).to_string()),
+                    ("total", &total_cores.to_string()),
+                ],
+            );
+            set_provisioning_ui_progress(&u, &b, true, base + 5, total_steps, lbl.clone());
+            let b_prog = Arc::clone(&b);
+            let u_prog = u.clone();
+            let res = download_and_install_core_with_progress(&b.core_manager, core_id, |p| {
+                let step = base + u32::from(p.percent).min(100);
+                set_provisioning_ui_progress(
+                    &u_prog,
+                    &b_prog,
+                    true,
+                    step,
+                    total_steps,
+                    format!("{} ({}%)", core_id.display_name(), p.percent),
+                );
+            })
+            .await;
+            match res {
+                Ok(rec) => {
+                    let _ = refresh_engine_cores(&b);
+                    b.logs.record(
+                        LogCategory::Platform,
+                        LogLevel::Info,
+                        "r3x-provisioner",
+                        format!("Provisioned {} v{}", core_id.display_name(), rec.version),
+                    );
+                }
+                Err(err) => {
+                    b.logs.record(
+                        LogCategory::Platform,
+                        LogLevel::Warn,
+                        "r3x-provisioner",
+                        format!(
+                            "Background provisioning failed for {}: {err}",
+                            core_id.display_name()
+                        ),
+                    );
+                }
+            }
+        }
+
+        let done_lbl = b.i18n.t("cores.provisioning_done");
+        set_provisioning_ui_progress(&u, &b, false, total_steps, total_steps, done_lbl);
+        let u_done = u.clone();
+        let b_done = Arc::clone(&b);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = u_done.upgrade() {
+                let s = b_done.cached_settings.read().clone();
+                sync_cores_ui(&w, &b_done, &s);
+            }
+        });
+    });
+}
+
 pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     let ui_weak = ui.as_weak();
     let state = R3xAppState::get(ui);
-    let install_ops_in_flight = Arc::new(AtomicUsize::new(0));
+    let op_tokens = Arc::new(Mutex::new(OpTokens::default()));
 
     // Navigation & Onboarding & Modal Management
     {
@@ -1240,10 +2018,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_complete_onboarding(move || {
-            if let Ok(mut s) = b.db.load_settings() {
-                s.onboarding_completed = true;
-                let _ = b.db.save_settings(&s);
-            }
+            let _ = update_and_save_settings(&b, |s| s.onboarding_completed = true);
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_show_onboarding(false);
             }
@@ -1253,10 +2028,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_skip_onboarding(move || {
-            if let Ok(mut s) = b.db.load_settings() {
-                s.onboarding_completed = true;
-                let _ = b.db.save_settings(&s);
-            }
+            let _ = update_and_save_settings(&b, |s| s.onboarding_completed = true);
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_show_onboarding(false);
             }
@@ -1265,7 +2037,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
-        let ops = Arc::clone(&install_ops_in_flight);
+        let ops = Arc::clone(&op_tokens);
         state.on_apply_startup_core_choice(move |choice| {
             let pref = match choice {
                 1 => CorePreference::Preferred(CoreId::Xray),
@@ -1273,36 +2045,74 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 3 => CorePreference::Preferred(CoreId::Mihomo),
                 _ => CorePreference::Auto,
             };
-            if let Ok(mut s) = b.db.load_settings() {
-                s.global_core_preference = pref;
-                let _ = b.db.save_settings(&s);
-            }
-            if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+            if let Ok(settings) = update_and_save_settings(&b, |s| s.global_core_preference = pref)
+                && let Some(w) = u.upgrade()
+            {
+                sync_cores_ui(&w, &b, &settings);
+                sync_settings_ui(&w, &b, &settings);
                 R3xAppState::get(&w).set_startup_core_choice(choice);
             }
             if choice == 3
+                && platform_allows_downloaded_exec()
                 && !b
                     .core_manager
                     .discover_installed()
                     .contains_key(&CoreId::Mihomo)
             {
-                ops.fetch_add(1, Ordering::SeqCst);
+                let cancel = {
+                    let mut guard = ops.lock();
+                    guard.install_ops_in_flight += 1;
+                    next_op_token(&mut guard.cores, &b.shutdown_token)
+                };
                 if let Some(w) = u.upgrade() {
                     let st = R3xAppState::get(&w);
                     st.set_core_install_busy(true);
+                    st.set_core_install_progress(0.0);
                     st.set_core_install_status(b.i18n.t("cores.downloading_mihomo").into());
                 }
                 let b_bg = Arc::clone(&b);
                 let u_bg = u.clone();
                 let ops_bg = Arc::clone(&ops);
                 b.runtime.spawn(async move {
-                    let res = download_and_install_core(&b_bg.core_manager, CoreId::Mihomo).await;
+                    if cancel.is_cancelled() {
+                        let remaining = {
+                            let mut guard = ops_bg.lock();
+                            guard.install_ops_in_flight =
+                                guard.install_ops_in_flight.saturating_sub(1);
+                            guard.install_ops_in_flight
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = u_bg.upgrade() {
+                                R3xAppState::get(&w).set_core_install_busy(remaining > 0);
+                            }
+                        });
+                        return;
+                    }
+                    let u_prog = u_bg.clone();
+                    let res = download_and_install_core_with_progress(
+                        &b_bg.core_manager,
+                        CoreId::Mihomo,
+                        |p| {
+                            let pct = (f32::from(p.percent) / 100.0).clamp(0.0, 1.0);
+                            let u_p = u_prog.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = u_p.upgrade() {
+                                    R3xAppState::get(&w).set_core_install_progress(pct);
+                                }
+                            });
+                        },
+                    )
+                    .await;
                     let _ = refresh_engine_cores(&b_bg);
-                    let remaining = ops_bg.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                    let remaining = {
+                        let mut guard = ops_bg.lock();
+                        guard.install_ops_in_flight = guard.install_ops_in_flight.saturating_sub(1);
+                        guard.install_ops_in_flight
+                    };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = u_bg.upgrade() {
-                            sync_all_models(&w, &b_bg);
+                            let s = b_bg.cached_settings.read().clone();
+                            sync_cores_ui(&w, &b_bg, &s);
                             let st = R3xAppState::get(&w);
                             st.set_core_install_busy(remaining > 0);
                             let msg = match res {
@@ -1385,6 +2195,109 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             }
         });
     }
+
+    // 1-Tap Smart Paste (Happ / INCY style) with duplicate subscription URL guard
+    {
+        let u = ui_weak.clone();
+        let b = Arc::clone(bootstrap);
+        state.on_smart_paste_clicked(move || {
+            let clip_res = read_text_from_clipboard();
+            let raw = match clip_res {
+                Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                _ => {
+                    if let Some(w) = u.upgrade() {
+                        R3xAppState::get(&w)
+                            .set_snackbar_message(b.i18n.t("common.clipboard_empty").into());
+                    }
+                    return;
+                }
+            };
+
+            let single_line = !raw.contains('\n') && !raw.contains('\r') && !raw.contains(' ');
+            if single_line && (raw.starts_with("https://") || raw.starts_with("http://")) {
+                let b_bg = Arc::clone(&b);
+                let u_bg = u.clone();
+                b.runtime.spawn(async move {
+                    let existing = find_matching_subscription_by_url(&b_bg, &raw);
+                    let res = match existing {
+                        Some(sub) => b_bg
+                            .sub_manager
+                            .refresh_subscription(sub.id)
+                            .await
+                            .map(|s| (s, true)),
+                        None => b_bg
+                            .sub_manager
+                            .add_remote_and_fetch(None, &raw)
+                            .await
+                            .map(|s| (s, false)),
+                    };
+                    auto_select_first_profile_if_missing(&b_bg);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = u_bg.upgrade() {
+                            sync_all_models(&w, &b_bg);
+                            let st = R3xAppState::get(&w);
+                            match res {
+                                Ok((sub, existed)) => {
+                                    let cnt = sub.server_count.to_string();
+                                    let key = if existed {
+                                        "subs.refreshed_existing"
+                                    } else {
+                                        "subs.added_toast"
+                                    };
+                                    st.set_snackbar_message(
+                                        b_bg.i18n
+                                            .tf(key, &[("name", &sub.name), ("count", &cnt)])
+                                            .into(),
+                                    );
+                                }
+                                Err(err) => {
+                                    st.set_snackbar_message(
+                                        b_bg.i18n
+                                            .tf("subs.fetch_failed", &[("error", &err.to_string())])
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                });
+                return;
+            }
+
+            let parsed = if single_line && raw.contains("://") {
+                parse_profile_uri(&raw, ProfileSource::ImportedUri).map(|p| vec![p])
+            } else {
+                parse_import_payload(raw.as_bytes(), ProfileSource::ImportedUri).map(|r| r.profiles)
+            };
+
+            match parsed {
+                Ok(list) if !list.is_empty() => {
+                    let _ = b.db.upsert_profiles_batch(&list);
+                    let _ = update_and_save_settings(&b, |s| {
+                        s.selected_profile_id = Some(list[0].id);
+                    });
+                    if let Some(w) = u.upgrade() {
+                        sync_all_models(&w, &b);
+                        R3xAppState::get(&w).set_snackbar_message(
+                            b.i18n
+                                .tf(
+                                    "modal.import_success",
+                                    &[("count", &list.len().to_string())],
+                                )
+                                .into(),
+                        );
+                    }
+                }
+                _ => {
+                    if let Some(w) = u.upgrade() {
+                        R3xAppState::get(&w)
+                            .set_snackbar_message(b.i18n.t("home.smart_paste_no_match").into());
+                    }
+                }
+            }
+        });
+    }
+
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
@@ -1401,7 +2314,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 st.set_snackbar_message(b.i18n.t("home.ip_need_refresh").into());
                 return;
             }
-            let msg = match copy_text_to_clipboard(trimmed) {
+            let msg = match copy_text_to_clipboard(trimmed, false) {
                 Ok(()) => b.i18n.tf("home.ip_copied", &[("ip", trimmed)]),
                 Err(e) => b.i18n.tf("common.clipboard_err", &[("error", &e)]),
             };
@@ -1420,15 +2333,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let b_bg = Arc::clone(&b);
             let u_bg = u.clone();
             b.runtime.spawn(async move {
-                let settings = b_bg.db.load_settings().unwrap_or_default();
-                let conn_state = b_bg.engine.connection_state();
-                let session = b_bg.engine.current_session();
+                let proxy_url = active_local_proxy_url(&b_bg);
+                let connected =
+                    matches!(b_bg.engine.connection_state(), ConnectionState::Connected);
 
                 let mut client_builder = reqwest::Client::builder().timeout(Duration::from_secs(6));
-                if matches!(conn_state, ConnectionState::Connected)
-                    && let Some(ref s) = session
-                    && let Some(http_port) = s.local_http_port.or(Some(settings.mixed_port))
-                    && let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{http_port}"))
+                if let Some(ref px) = proxy_url
+                    && let Ok(proxy) = reqwest::Proxy::all(px)
                 {
                     client_builder = client_builder.proxy(proxy);
                 }
@@ -1490,7 +2401,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                         match probe {
                             Ok((ip, maybe_loc)) => {
                                 let loc = maybe_loc.unwrap_or_else(|| {
-                                    if matches!(conn_state, ConnectionState::Connected) {
+                                    if connected {
                                         b_bg.i18n.t("home.ip_via_vpn")
                                     } else {
                                         b_bg.i18n.t("home.ip_verified")
@@ -1562,13 +2473,11 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 3 => ThemeMode::Amoled,
                 _ => ThemeMode::Dark,
             };
-            if let Ok(mut s) = b.db.load_settings() {
-                s.theme_mode = mode;
-                let _ = b.db.save_settings(&s);
-                if let Some(w) = u.upgrade() {
-                    R3xAppState::get(&w).set_theme_mode_index(idx);
-                    apply_theme_settings(&w, mode, &s.accent);
-                }
+            if let Ok(s) = update_and_save_settings(&b, |s| s.theme_mode = mode)
+                && let Some(w) = u.upgrade()
+            {
+                R3xAppState::get(&w).set_theme_mode_index(idx);
+                apply_theme_settings(&w, mode, &s.accent);
             }
         });
     }
@@ -1577,10 +2486,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let b = Arc::clone(bootstrap);
         state.on_language_selected(move |code| {
             let lang = Language::from_code(code.as_str());
-            if let Ok(mut s) = b.db.load_settings() {
-                s.language = lang.clone();
-                let _ = b.db.save_settings(&s);
-            }
+            let _ = update_and_save_settings(&b, |s| s.language = lang.clone());
             if let Some(w) = u.upgrade() {
                 sync_i18n_ui(&w, &b, &lang);
                 sync_all_models(&w, &b);
@@ -1591,10 +2497,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_reduced_motion_toggled(move |enabled| {
-            if let Ok(mut s) = b.db.load_settings() {
-                s.reduced_motion = enabled;
-                let _ = b.db.save_settings(&s);
-            }
+            let _ = update_and_save_settings(&b, |s| s.reduced_motion = enabled);
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_reduced_motion(enabled);
                 R3xMetrics::get(&w).set_reduced_motion(enabled);
@@ -1605,14 +2508,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_interface_mode_toggled(move |advanced| {
-            if let Ok(mut s) = b.db.load_settings() {
+            let _ = update_and_save_settings(&b, |s| {
                 s.interface_mode = if advanced {
                     InterfaceMode::Advanced
                 } else {
                     InterfaceMode::Simple
                 };
-                let _ = b.db.save_settings(&s);
-            }
+            });
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_interface_advanced(advanced);
             }
@@ -1630,14 +2532,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 }
                 return;
             }
-            if let Ok(mut s) = b.db.load_settings() {
-                s.accent = AccentConfig::CustomHex(trimmed);
-                let _ = b.db.save_settings(&s);
-                if let Some(w) = u.upgrade() {
-                    apply_theme_settings(&w, s.theme_mode, &s.accent);
-                    R3xAppState::get(&w)
-                        .set_snackbar_message(b.i18n.t("settings.accent_applied").into());
-                }
+            if let Ok(s) =
+                update_and_save_settings(&b, |s| s.accent = AccentConfig::CustomHex(trimmed))
+                && let Some(w) = u.upgrade()
+            {
+                apply_theme_settings(&w, s.theme_mode, &s.accent);
+                R3xAppState::get(&w)
+                    .set_snackbar_message(b.i18n.t("settings.accent_applied").into());
             }
         });
     }
@@ -1645,14 +2546,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_mode_selected(move |idx, _id| {
-            if let Ok(mut s) = b.db.load_settings() {
+            let _ = update_and_save_settings(&b, |s| {
                 s.preferred_connection_mode = match idx {
                     1 => ConnectionMode::SystemProxy,
                     2 => ConnectionMode::Mixed,
                     _ => ConnectionMode::Tun,
                 };
-                let _ = b.db.save_settings(&s);
-            }
+            });
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_connection_mode_index(idx);
             }
@@ -1662,14 +2562,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_performance_profile_selected(move |idx| {
-            if let Ok(mut s) = b.db.load_settings() {
+            let _ = update_and_save_settings(&b, |s| {
                 s.performance_profile = match idx {
                     0 => PerformanceProfile::Eco,
                     2 => PerformanceProfile::Performance,
                     _ => PerformanceProfile::Balanced,
                 };
-                let _ = b.db.save_settings(&s);
-            }
+            });
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_performance_profile_index(idx);
             }
@@ -1697,12 +2596,11 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 }
                 return;
             }
-            if let Ok(mut s) = b.db.load_settings() {
+            let _ = update_and_save_settings(&b, |s| {
                 s.mixed_port = mp;
                 s.socks_port = sp;
                 s.http_port = hp;
-                let _ = b.db.save_settings(&s);
-            }
+            });
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_snackbar_message(b.i18n.t("settings.ports_saved").into());
             }
@@ -1712,21 +2610,44 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_toggle_setting(move |key, enabled| {
-            if let Ok(mut s) = b.db.load_settings() {
-                match key.as_str() {
-                    "auto_reconnect" => s.auto_reconnect = enabled,
-                    "allow_lan" => s.allow_lan = enabled,
-                    "ipv6_enabled" => s.ipv6_enabled = enabled,
-                    "kill_switch" => s.kill_switch = enabled,
-                    "minimize_to_tray" => s.minimize_to_tray = enabled,
-                    "auto_start_on_boot" => s.auto_start_on_boot = enabled,
-                    "connect_on_launch" => s.connect_on_launch = enabled,
-                    _ => {}
-                }
-                let _ = b.db.save_settings(&s);
+            if let Ok(settings) = update_and_save_settings(&b, |s| match key.as_str() {
+                "auto_reconnect" => s.auto_reconnect = enabled,
+                "allow_lan" => s.allow_lan = enabled,
+                "ipv6_enabled" => s.ipv6_enabled = enabled,
+                "kill_switch" => s.kill_switch = enabled,
+                "minimize_to_tray" => s.minimize_to_tray = enabled,
+                "auto_start_on_boot" => s.auto_start_on_boot = enabled,
+                "connect_on_launch" => s.connect_on_launch = enabled,
+                _ => {}
+            }) && let Some(w) = u.upgrade()
+            {
+                sync_settings_ui(&w, &b, &settings);
             }
+        });
+    }
+    {
+        let u = ui_weak.clone();
+        let b = Arc::clone(bootstrap);
+        state.on_add_qs_tile_clicked(move || {
+            #[cfg(target_os = "android")]
+            let msg = match crate::android_jni::request_add_qs_tile() {
+                Ok(()) => b.i18n.t("settings.qs_tile_requested"),
+                Err(e) => e.to_string(),
+            };
+            #[cfg(not(target_os = "android"))]
+            let msg = b.i18n.t("settings.qs_tile_android_only");
             if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+                R3xAppState::get(&w).set_snackbar_message(msg.into());
+            }
+        });
+    }
+    {
+        let u = ui_weak.clone();
+        state.on_toggle_qs_tile_privacy(move |show| {
+            #[cfg(target_os = "android")]
+            crate::android_jni::set_qs_tile_show_server(show);
+            if let Some(w) = u.upgrade() {
+                R3xAppState::get(&w).set_qs_tile_show_server(show);
             }
         });
     }
@@ -1734,10 +2655,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_rerun_onboarding(move || {
-            if let Ok(mut s) = b.db.load_settings() {
-                s.onboarding_completed = false;
-                let _ = b.db.save_settings(&s);
-            }
+            let _ = update_and_save_settings(&b, |s| s.onboarding_completed = false);
             if let Some(w) = u.upgrade() {
                 let st = R3xAppState::get(&w);
                 st.set_onboarding_step(0);
@@ -1749,85 +2667,125 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_recover_network_clicked(move || {
-            let backend = create_platform_proxy_backend();
-            let msg = match recover_network_state(&b.paths.cache_dir, backend.as_ref()) {
-                Ok(rep) => rep.notes.join("; "),
-                Err(e) => b
-                    .i18n
-                    .tf("settings.recovery_failed", &[("error", &e.to_string())]),
-            };
-            b.logs
-                .record(LogCategory::Network, LogLevel::Info, "r3x-recovery", &msg);
-            if let Some(w) = u.upgrade() {
-                sync_logs_to_ui(&w, &b);
-                R3xAppState::get(&w).set_snackbar_message(msg.into());
-            }
+            let b_work = Arc::clone(&b);
+            let u_done = u.clone();
+            let b_done = Arc::clone(&b);
+            run_offloaded(
+                &b,
+                move || {
+                    let backend = create_platform_proxy_backend();
+                    let msg = match recover_network_state(&b_work.paths.cache_dir, backend.as_ref())
+                    {
+                        Ok(rep) => rep.notes.join("; "),
+                        Err(e) => b_work
+                            .i18n
+                            .tf("settings.recovery_failed", &[("error", &e.to_string())]),
+                    };
+                    b_work
+                        .logs
+                        .record(LogCategory::Network, LogLevel::Info, "r3x-recovery", &msg);
+                    msg
+                },
+                move |msg| {
+                    if let Some(w) = u_done.upgrade() {
+                        sync_logs_to_ui(&w, &b_done);
+                        R3xAppState::get(&w).set_snackbar_message(msg.into());
+                    }
+                },
+            );
         });
     }
 
-    // Encrypted Backups
+    // Encrypted Backups (Argon2id + XChaCha20-Poly1305 offloaded via spawn_blocking)
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_submit_backup_export(move |passphrase| {
-            let res = if passphrase.len() < 8 {
-                Err(r3x_domain::R3xError::Validation(
-                    b.i18n.t("backup.pass_short"),
-                ))
-            } else {
-                b.db.export_encrypted_backup(&passphrase).and_then(|env| {
-                    let fname = format!("r3x-backup-{}.r3xbak", Utc::now().format("%Y%m%d-%H%M%S"));
-                    let dest = b.paths.backups_dir.join(fname);
-                    let json = serde_json::to_string_pretty(&env)
-                        .map_err(|e| r3x_domain::R3xError::Storage(e.to_string()))?;
-                    fs::write(&dest, json)?;
-                    Ok(dest)
-                })
-            };
-            if let Some(w) = u.upgrade() {
-                let st = R3xAppState::get(&w);
-                match res {
-                    Ok(path) => {
-                        let disp = path.display().to_string();
-                        st.set_backup_path_text(disp.clone().into());
-                        st.set_backup_status_text(
-                            b.i18n.tf("backup.exported", &[("path", &disp)]).into(),
-                        );
+            let pass_owned = passphrase.to_string();
+            let b_work = Arc::clone(&b);
+            let b_done = Arc::clone(&b);
+            let u_done = u.clone();
+            run_offloaded(
+                &b,
+                move || {
+                    if pass_owned.len() < 8 {
+                        return Err(R3xError::Validation(b_work.i18n.t("backup.pass_short")));
                     }
-                    Err(e) => {
-                        st.set_backup_status_text(
-                            b.i18n
-                                .tf("backup.failed", &[("error", &e.to_string())])
-                                .into(),
-                        );
+                    b_work
+                        .db
+                        .export_encrypted_backup(&pass_owned)
+                        .and_then(|env| {
+                            let fname =
+                                format!("r3x-backup-{}.r3xbak", Utc::now().format("%Y%m%d-%H%M%S"));
+                            let dest = b_work.paths.backups_dir.join(fname);
+                            let json = serde_json::to_string_pretty(&env)
+                                .map_err(|e| R3xError::Storage(e.to_string()))?;
+                            fs::write(&dest, json)?;
+                            Ok(dest)
+                        })
+                },
+                move |res| {
+                    if let Some(w) = u_done.upgrade() {
+                        let st = R3xAppState::get(&w);
+                        match res {
+                            Ok(path) => {
+                                let disp = path.display().to_string();
+                                st.set_backup_path_text(disp.clone().into());
+                                st.set_backup_status_text(
+                                    b_done.i18n.tf("backup.exported", &[("path", &disp)]).into(),
+                                );
+                            }
+                            Err(e) => {
+                                st.set_backup_status_text(
+                                    b_done
+                                        .i18n
+                                        .tf("backup.failed", &[("error", &e.to_string())])
+                                        .into(),
+                                );
+                            }
+                        }
                     }
-                }
-            }
+                },
+            );
         });
     }
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_submit_backup_restore(move |path, passphrase| {
-            let res = (|| -> Result<(), r3x_domain::R3xError> {
-                let raw = fs::read_to_string(PathBuf::from(path.trim()))?;
-                let env: EncryptedEnvelope = serde_json::from_str(&raw)
-                    .map_err(|e| r3x_domain::R3xError::Validation(e.to_string()))?;
-                b.db.restore_encrypted_backup(&env, &passphrase)
-            })();
-            if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
-                let st = R3xAppState::get(&w);
-                st.set_backup_status_text(
-                    match res {
-                        Ok(()) => b.i18n.t("backup.restored"),
-                        Err(e) => b
-                            .i18n
-                            .tf("backup.restore_failed", &[("error", &e.to_string())]),
+            let path_buf = PathBuf::from(path.trim());
+            let pass_owned = passphrase.to_string();
+            let b_work = Arc::clone(&b);
+            let b_done = Arc::clone(&b);
+            let u_done = u.clone();
+            run_offloaded(
+                &b,
+                move || -> Result<(), R3xError> {
+                    let meta = fs::metadata(&path_buf)?;
+                    if meta.len() > MAX_BACKUP_FILE_BYTES as u64 {
+                        return Err(R3xError::Validation(b_work.i18n.t("backup.too_large")));
                     }
-                    .into(),
-                );
-            }
+                    let raw = fs::read_to_string(&path_buf)?;
+                    let env: EncryptedEnvelope = serde_json::from_str(&raw)
+                        .map_err(|e| R3xError::Validation(e.to_string()))?;
+                    b_work.db.restore_encrypted_backup(&env, &pass_owned)
+                },
+                move |res| {
+                    if let Some(w) = u_done.upgrade() {
+                        sync_all_models(&w, &b_done);
+                        let st = R3xAppState::get(&w);
+                        st.set_backup_status_text(
+                            match res {
+                                Ok(()) => b_done.i18n.t("backup.restored"),
+                                Err(e) => b_done
+                                    .i18n
+                                    .tf("backup.restore_failed", &[("error", &e.to_string())]),
+                            }
+                            .into(),
+                        );
+                    }
+                },
+            );
         });
     }
 
@@ -1836,7 +2794,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_submit_import_uri(move |raw| {
-            let trimmed = raw.trim();
+            let trimmed = raw.trim().to_owned();
             if trimmed.is_empty() {
                 if let Some(w) = u.upgrade() {
                     R3xAppState::get(&w)
@@ -1844,62 +2802,76 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 }
                 return;
             }
-            let parsed = if !trimmed.contains('\n') && trimmed.contains("://") {
-                parse_profile_uri(trimmed, ProfileSource::ImportedUri).map(|p| vec![p])
-            } else {
-                parse_import_payload(trimmed.as_bytes(), ProfileSource::ImportedUri)
-                    .map(|res| res.profiles)
-            };
-            match parsed {
+            let b_work = Arc::clone(&b);
+            let b_done = Arc::clone(&b);
+            let u_done = u.clone();
+            let apply_import = move |parsed: Result<Vec<Profile>, R3xError>| match parsed {
                 Ok(list) if !list.is_empty() => {
-                    for p in &list {
-                        let _ = b.db.upsert_profile(p);
+                    let _ = b_work.db.upsert_profiles_batch(&list);
+                    if b_work.cached_settings.read().selected_profile_id.is_none() {
+                        let _ = update_and_save_settings(&b_work, |s| {
+                            s.selected_profile_id = Some(list[0].id);
+                        });
                     }
-                    if let Ok(mut s) = b.db.load_settings()
-                        && s.selected_profile_id.is_none()
-                    {
-                        s.selected_profile_id = Some(list[0].id);
-                        let _ = b.db.save_settings(&s);
-                    }
-                    b.logs.record(
+                    b_work.logs.record(
                         LogCategory::Application,
                         LogLevel::Info,
                         "r3x-profiles",
                         format!("Imported {} profile(s) from UI", list.len()),
                     );
-                    if let Some(w) = u.upgrade() {
-                        sync_all_models(&w, &b);
-                        let st = R3xAppState::get(&w);
-                        st.set_form_import_text("".into());
-                        st.set_form_import_error("".into());
-                        st.set_active_modal("".into());
-                        st.set_snackbar_message(
-                            b.i18n
-                                .tf(
-                                    "modal.import_success",
-                                    &[("count", &list.len().to_string())],
-                                )
-                                .into(),
-                        );
-                    }
+                    Ok(list.len())
                 }
-                Ok(_) => {
-                    if let Some(w) = u.upgrade() {
-                        let st = R3xAppState::get(&w);
-                        st.set_form_import_error(b.i18n.t("modal.import_err_none").into());
+                Ok(_) => Ok(0),
+                Err(e) => Err(e),
+            };
+
+            run_offloaded(
+                &b,
+                move || {
+                    let parsed = if !trimmed.contains('\n') && trimmed.contains("://") {
+                        parse_profile_uri(&trimmed, ProfileSource::ImportedUri).map(|p| vec![p])
+                    } else {
+                        parse_import_payload(trimmed.as_bytes(), ProfileSource::ImportedUri)
+                            .map(|res| res.profiles)
+                    };
+                    apply_import(parsed)
+                },
+                move |res| {
+                    if let Some(w) = u_done.upgrade() {
+                        match res {
+                            Ok(count) if count > 0 => {
+                                sync_all_models(&w, &b_done);
+                                let st = R3xAppState::get(&w);
+                                st.set_form_import_text("".into());
+                                st.set_form_import_error("".into());
+                                st.set_active_modal("".into());
+                                st.set_snackbar_message(
+                                    b_done
+                                        .i18n
+                                        .tf(
+                                            "modal.import_success",
+                                            &[("count", &count.to_string())],
+                                        )
+                                        .into(),
+                                );
+                            }
+                            Ok(_) => {
+                                R3xAppState::get(&w).set_form_import_error(
+                                    b_done.i18n.t("modal.import_err_none").into(),
+                                );
+                            }
+                            Err(e) => {
+                                R3xAppState::get(&w).set_form_import_error(
+                                    b_done
+                                        .i18n
+                                        .tf("modal.import_err_parse", &[("error", &e.to_string())])
+                                        .into(),
+                                );
+                            }
+                        }
                     }
-                }
-                Err(e) => {
-                    if let Some(w) = u.upgrade() {
-                        let st = R3xAppState::get(&w);
-                        st.set_form_import_error(
-                            b.i18n
-                                .tf("modal.import_err_parse", &[("error", &e.to_string())])
-                                .into(),
-                        );
-                    }
-                }
-            }
+                },
+            );
         });
     }
     {
@@ -1976,11 +2948,8 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 created_at: now,
                 updated_at: now,
             };
-            if b.db.upsert_profile(&profile).is_ok()
-                && let Ok(mut s) = b.db.load_settings()
-            {
-                s.selected_profile_id = Some(profile.id);
-                let _ = b.db.save_settings(&s);
+            if b.db.upsert_profile(&profile).is_ok() {
+                let _ = update_and_save_settings(&b, |s| s.selected_profile_id = Some(profile.id));
             }
             if let Some(w) = u.upgrade() {
                 sync_all_models(&w, &b);
@@ -2008,28 +2977,40 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let b_bg = Arc::clone(&b);
             let u_bg = u.clone();
             b.runtime.spawn(async move {
-                let res = b_bg
-                    .sub_manager
-                    .add_remote_and_fetch(sub_name, &sub_url)
-                    .await;
+                let existing = find_matching_subscription_by_url(&b_bg, &sub_url);
+                let res = match existing {
+                    Some(sub) => b_bg
+                        .sub_manager
+                        .refresh_subscription(sub.id)
+                        .await
+                        .map(|s| (s, true)),
+                    None => b_bg
+                        .sub_manager
+                        .add_remote_and_fetch(sub_name, &sub_url)
+                        .await
+                        .map(|s| (s, false)),
+                };
+                auto_select_first_profile_if_missing(&b_bg);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
                         sync_all_models(&w, &b_bg);
                         let st = R3xAppState::get(&w);
                         st.set_form_submitting(false);
                         match res {
-                            Ok(sub) => {
+                            Ok((sub, existed)) => {
                                 st.set_form_sub_name("".into());
                                 st.set_form_sub_url("".into());
                                 st.set_form_sub_error("".into());
                                 st.set_active_modal("".into());
                                 let cnt = sub.server_count.to_string();
+                                let key = if existed {
+                                    "subs.refreshed_existing"
+                                } else {
+                                    "subs.added_toast"
+                                };
                                 st.set_snackbar_message(
                                     b_bg.i18n
-                                        .tf(
-                                            "subs.added_toast",
-                                            &[("name", &sub.name), ("count", &cnt)],
-                                        )
+                                        .tf(key, &[("name", &sub.name), ("count", &cnt)])
                                         .into(),
                                 );
                             }
@@ -2081,21 +3062,41 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
+        let ops = Arc::clone(&op_tokens);
         state.on_refresh_all_subscriptions(move || {
+            let cancel = next_op_token(&mut ops.lock().subs, &b.shutdown_token);
             let b_bg = Arc::clone(&b);
             let u_bg = u.clone();
             b.runtime.spawn(async move {
+                let subs = b_bg.db.list_subscriptions().unwrap_or_default();
+                let sem = Arc::new(Semaphore::new(4));
+                let mut join_set = JoinSet::new();
+                for sub in subs.into_iter().filter(|s| s.enabled) {
+                    let b_sub = Arc::clone(&b_bg);
+                    let sem_sub = Arc::clone(&sem);
+                    let c = cancel.clone();
+                    join_set.spawn(async move {
+                        let Ok(_permit) = sem_sub.acquire_owned().await else {
+                            return false;
+                        };
+                        if c.is_cancelled() {
+                            return false;
+                        }
+                        b_sub.sub_manager.refresh_subscription(sub.id).await.is_ok()
+                    });
+                }
                 let mut refreshed = 0usize;
                 let mut errors = 0usize;
-                for sub in b_bg.db.list_subscriptions().unwrap_or_default() {
-                    if sub.enabled {
-                        if b_bg.sub_manager.refresh_subscription(sub.id).await.is_ok() {
+                while let Some(joined) = join_set.join_next().await {
+                    if let Ok(ok) = joined {
+                        if ok {
                             refreshed += 1;
                         } else {
                             errors += 1;
                         }
                     }
                 }
+                auto_select_first_profile_if_missing(&b_bg);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
                         sync_all_models(&w, &b_bg);
@@ -2133,7 +3134,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         state.on_select_subscription(move |id_str| {
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_selected_subscription_id(id_str);
-                sync_all_models(&w, &b);
+                let s = b.cached_settings.read().clone();
+                let profiles = b.db.list_profiles().unwrap_or_default();
+                sync_profiles_ui(&w, &b, &s, &profiles);
             }
         });
     }
@@ -2144,13 +3147,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let b = Arc::clone(bootstrap);
         state.on_select_profile(move |id_str| {
             if let Ok(id) = Uuid::parse_str(id_str.trim())
-                && let Ok(mut s) = b.db.load_settings()
+                && let Ok(settings) =
+                    update_and_save_settings(&b, |s| s.selected_profile_id = Some(id))
+                && let Some(w) = u.upgrade()
             {
-                s.selected_profile_id = Some(id);
-                let _ = b.db.save_settings(&s);
-                if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
-                }
+                let profiles = b.db.list_profiles().unwrap_or_default();
+                sync_profiles_ui(&w, &b, &settings, &profiles);
+                sync_connection_and_telemetry_ui(&w, &b);
             }
         });
     }
@@ -2165,7 +3168,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 p.updated_at = Utc::now();
                 let _ = b.db.upsert_profile(&p);
                 if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
+                    let s = b.cached_settings.read().clone();
+                    let profiles = b.db.list_profiles().unwrap_or_default();
+                    sync_profiles_ui(&w, &b, &s, &profiles);
                 }
             }
         });
@@ -2177,7 +3182,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             if let Ok(id) = Uuid::parse_str(id_str.trim()) {
                 let _ = b.db.delete_profile(id);
                 if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
+                    let s = b.cached_settings.read().clone();
+                    let profiles = b.db.list_profiles().unwrap_or_default();
+                    sync_profiles_ui(&w, &b, &s, &profiles);
+                    sync_connection_and_telemetry_ui(&w, &b);
                 }
             }
         });
@@ -2190,7 +3198,22 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 let st = R3xAppState::get(&w);
                 st.set_server_search_query(query);
                 st.set_server_filter_favorites(fav_only);
-                sync_all_models(&w, &b);
+                let s = b.cached_settings.read().clone();
+                let profiles = b.db.list_profiles().unwrap_or_default();
+                sync_profiles_ui(&w, &b, &s, &profiles);
+            }
+        });
+    }
+    {
+        let u = ui_weak.clone();
+        let b = Arc::clone(bootstrap);
+        state.on_set_protocol_filter(move |proto| {
+            if let Some(w) = u.upgrade() {
+                let st = R3xAppState::get(&w);
+                st.set_server_protocol_filter(proto);
+                let s = b.cached_settings.read().clone();
+                let profiles = b.db.list_profiles().unwrap_or_default();
+                sync_profiles_ui(&w, &b, &s, &profiles);
             }
         });
     }
@@ -2205,7 +3228,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 let st = R3xAppState::get(&w);
                 match profile_to_uri(&prof) {
                     Ok(uri) => {
-                        let copied = copy_text_to_clipboard(&uri).is_ok();
+                        let copied = copy_text_to_clipboard(&uri, true).is_ok();
                         st.set_exported_uri_preview(uri.into());
                         st.set_snackbar_message(
                             if copied {
@@ -2238,11 +3261,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let u_bg = u.clone();
             b.runtime.spawn(async move {
                 let settings = b_bg.db.load_settings().unwrap_or_default();
-                let profiles = b_bg.db.list_profiles().unwrap_or_default();
-                let Some(mut target) = settings
-                    .selected_profile_id
-                    .and_then(|id| profiles.into_iter().find(|p| p.id == id))
-                else {
+                let Some(mut target) = resolve_selected_profile(&b_bg, &settings) else {
                     return;
                 };
                 let probe = measure_profile_latency(&target, Duration::from_secs(3)).await;
@@ -2268,7 +3287,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
-                        sync_all_models(&w, &b_bg);
+                        let s = b_bg.cached_settings.read().clone();
+                        let profiles = b_bg.db.list_profiles().unwrap_or_default();
+                        sync_profiles_ui(&w, &b_bg, &s, &profiles);
+                        sync_connection_and_telemetry_ui(&w, &b_bg);
                         let st = R3xAppState::get(&w);
                         st.set_quality_value(val.into());
                         st.set_quality_detail(b_bg.i18n.t("home.quality_probe_detail").into());
@@ -2281,7 +3303,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
+        let ops = Arc::clone(&op_tokens);
         state.on_test_all_latencies(move || {
+            let cancel = next_op_token(&mut ops.lock().latency, &b.shutdown_token);
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_snackbar_message(b.i18n.t("servers.testing_all").into());
             }
@@ -2289,22 +3313,31 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let u_bg = u.clone();
             b.runtime.spawn(async move {
                 let profiles = b_bg.db.list_profiles().unwrap_or_default();
-                let mut iter = profiles.into_iter();
-                let mut join_set = tokio::task::JoinSet::new();
-                const MAX_CONCURRENCY: usize = 6;
+                let sem = Arc::new(Semaphore::new(8));
+                let mut join_set = JoinSet::new();
 
-                for _ in 0..MAX_CONCURRENCY {
-                    if let Some(p) = iter.next() {
-                        join_set.spawn(async move {
-                            let res = measure_profile_latency(&p, Duration::from_secs(3)).await;
-                            (p, res)
-                        });
-                    }
+                for p in profiles {
+                    let s_permit = Arc::clone(&sem);
+                    let c = cancel.clone();
+                    join_set.spawn(async move {
+                        let Ok(_permit) = s_permit.acquire_owned().await else {
+                            return None;
+                        };
+                        if c.is_cancelled() {
+                            return None;
+                        }
+                        let res = measure_profile_latency(&p, Duration::from_secs(3)).await;
+                        Some((p, res))
+                    });
                 }
 
+                let mut updated = Vec::new();
                 let mut ok_cnt = 0usize;
                 while let Some(joined) = join_set.join_next().await {
-                    if let Ok((mut p, res)) = joined {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    if let Ok(Some((mut p, res))) = joined {
                         match res {
                             Ok(ms) => {
                                 p.latency_ms = Some(ms);
@@ -2314,19 +3347,18 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                                 p.latency_ms = None;
                             }
                         }
-                        let _ = b_bg.db.upsert_profile(&p);
+                        updated.push(p);
                     }
-                    if let Some(next_p) = iter.next() {
-                        join_set.spawn(async move {
-                            let res =
-                                measure_profile_latency(&next_p, Duration::from_secs(3)).await;
-                            (next_p, res)
-                        });
-                    }
+                }
+                if !updated.is_empty() {
+                    let _ = b_bg.db.upsert_profiles_batch(&updated);
                 }
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
-                        sync_all_models(&w, &b_bg);
+                        let s = b_bg.cached_settings.read().clone();
+                        let latest = b_bg.db.list_profiles().unwrap_or_default();
+                        sync_profiles_ui(&w, &b_bg, &s, &latest);
+                        sync_connection_and_telemetry_ui(&w, &b_bg);
                         R3xAppState::get(&w).set_snackbar_message(
                             b_bg.i18n
                                 .tf(
@@ -2341,202 +3373,35 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         });
     }
 
-    // Hero Connect / Disconnect Action
+    // Hero Connect / Disconnect / Pause / Resume Actions
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
+        let ops = Arc::clone(&op_tokens);
         state.on_hero_action_clicked(move || {
-            let cur = b.engine.connection_state();
-            if matches!(cur, ConnectionState::Connected) || cur.is_busy() {
-                let b_bg = Arc::clone(&b);
-                let u_bg = u.clone();
-                b.runtime.spawn(async move {
-                    #[cfg(target_os = "android")]
-                    terminate_android_tun_bridge(&b_bg);
-                    let _ = b_bg.engine.disconnect().await;
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = u_bg.upgrade() {
-                            sync_all_models(&w, &b_bg);
-                        }
-                    });
-                });
-                return;
-            }
-
-            let settings = b.db.load_settings().unwrap_or_default();
-            let profiles = b.db.list_profiles().unwrap_or_default();
-            let selected = settings
-                .selected_profile_id
-                .and_then(|id| profiles.iter().find(|p| p.id == id))
-                .or_else(|| profiles.first())
-                .cloned();
-            let Some(profile) = selected else {
-                if let Some(w) = u.upgrade() {
-                    R3xAppState::get(&w).set_current_nav(1);
-                }
-                return;
-            };
-            let dns = b.db.load_dns_config().unwrap_or_default();
-            let rules = b.routing.list_rules_sorted().unwrap_or_default();
-            let b_bg = Arc::clone(&b);
-            let u_bg = u.clone();
-            b.runtime.spawn(async move {
-                #[cfg(target_os = "android")]
-                terminate_android_tun_bridge(&b_bg);
-
-                #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
-                let mut res = b_bg
-                    .engine
-                    .connect(ConnectRequest {
-                        profile,
-                        subscription_preference: CorePreference::Auto,
-                        global_preference: settings.global_core_preference,
-                        mode: settings.preferred_connection_mode,
-                        dns,
-                        routing_rules: rules,
-                        tun_fd: None,
-                    })
-                    .await;
-
-                #[cfg(target_os = "android")]
-                if let Ok(ref session) = res
-                    && matches!(
-                        settings.preferred_connection_mode,
-                        ConnectionMode::Tun | ConnectionMode::Mixed
-                    )
-                {
-                    let setup_res: Result<(), R3xError> = async {
-                        if crate::android_jni::active_tun_fd().is_none() {
-                            crate::android_jni::clear_vpn_consent_denied();
-                            crate::android_jni::request_start_vpn()?;
-                            for _ in 0..300 {
-                                if crate::android_jni::active_tun_fd().is_some()
-                                    || crate::android_jni::is_vpn_consent_denied()
-                                {
-                                    break;
-                                }
-                                tokio::time::sleep(Duration::from_millis(150)).await;
-                            }
-                        }
-                        let tun_fd = crate::android_jni::active_tun_fd().ok_or_else(|| {
-                            R3xError::SecurityViolation(b_bg.i18n.t("err.android_vpn_denied"))
-                        })?;
-                        let tun2socks_bin = crate::android_jni::android_native_lib_dir()
-                            .map(|d| d.join("libtun2socks.so"))
-                            .filter(|p| p.exists())
-                            .ok_or_else(|| R3xError::CoreProcessFailed {
-                                core: "tun2socks".to_owned(),
-                                reason: "bundled libtun2socks.so not found in native library dir"
-                                    .to_owned(),
-                            })?;
-                        let socks_port = session.local_socks_port.unwrap_or(settings.socks_port);
-                        let (log_tx, mut log_rx) =
-                            tokio::sync::mpsc::channel::<r3x_domain::LogEntry>(128);
-                        let logs_ref = Arc::clone(&b_bg.logs);
-                        tokio::spawn(async move {
-                            while let Some(entry) = log_rx.recv().await {
-                                logs_ref.push_entry(entry);
-                            }
-                        });
-                        let args = vec![
-                            "--device".to_owned(),
-                            format!("fd://{tun_fd}"),
-                            "--proxy".to_owned(),
-                            format!("socks5://127.0.0.1:{socks_port}"),
-                            "--mtu".to_owned(),
-                            "1500".to_owned(),
-                            "--loglevel".to_owned(),
-                            "warn".to_owned(),
-                        ];
-                        let proc_handle = Arc::new(
-                            r3x_cores::SupervisedProcess::spawn_with_inherited_fd(
-                                session.core_id,
-                                &tun2socks_bin,
-                                &args,
-                                &b_bg.paths.cache_dir,
-                                log_tx,
-                                Some(tun_fd),
-                            )?,
-                        );
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        if !proc_handle.is_alive() {
-                            return Err(R3xError::CoreProcessFailed {
-                                core: "tun2socks".to_owned(),
-                                reason: "Android TUN bridge exited right after startup".to_owned(),
-                            });
-                        }
-                        b_bg.logs.record(
-                            LogCategory::Network,
-                            LogLevel::Info,
-                            "tun2socks",
-                            format!(
-                                "Bridged Android tun0 fd={tun_fd} -> socks5://127.0.0.1:{socks_port}"
-                            ),
-                        );
-                        *b_bg.android_tun_bridge.lock() = Some(proc_handle);
-                        Ok(())
-                    }
-                    .await;
-
-                    if let Err(err) = setup_res {
-                        terminate_android_tun_bridge(&b_bg);
-                        let _ = b_bg.engine.disconnect().await;
-                        res = Err(err);
-                    }
-                }
-
-                let installed_now = b_bg.core_manager.discover_installed();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = u_bg.upgrade() {
-                        sync_all_models(&w, &b_bg);
-                        if let Err(err) = res {
-                            let st = R3xAppState::get(&w);
-                            st.set_hero_state(HeroState::Error);
-                            st.set_error_code(err.code().into());
-                            let raw_msg = err.to_string();
-                            let slug = match &err {
-                                R3xError::CoreNotInstalled(c) => core_id_from_error_text(c),
-                                R3xError::CoreIncompatible { core, .. } => {
-                                    let candidate = core_id_from_error_text(core);
-                                    let is_inst = core_id_from_slug(&candidate)
-                                        .is_some_and(|cid| installed_now.contains_key(&cid));
-                                    if is_inst {
-                                        String::new()
-                                    } else {
-                                        candidate
-                                    }
-                                }
-                                _ => String::new(),
-                            };
-                            let proxy_hint = raw_msg.to_ascii_lowercase().contains("proxy");
-                            let display_msg = match &err {
-                                R3xError::CoreNotInstalled(core) => {
-                                    b_bg.i18n.tf("err.core_not_installed", &[("core", core)])
-                                }
-                                R3xError::CoreIncompatible { core, reason } => b_bg.i18n.tf(
-                                    "err.core_incompatible",
-                                    &[("core", core), ("reason", reason)],
-                                ),
-                                _ => raw_msg,
-                            };
-                            st.set_missing_core_id(slug.into());
-                            st.set_show_proxy_switch_hint(proxy_hint);
-                            st.set_error_message(display_msg.into());
-                        }
-                    }
-                });
-            });
+            spawn_connect_flow(u.clone(), Arc::clone(&b), Arc::clone(&ops));
+        });
+    }
+    {
+        let u = ui_weak.clone();
+        let b = Arc::clone(bootstrap);
+        let ops = Arc::clone(&op_tokens);
+        state.on_pause_resume_clicked(move || {
+            spawn_pause_or_resume(u.clone(), Arc::clone(&b), Arc::clone(&ops));
         });
     }
 
-    // Routing & DNS & Raw Config Preview
+    // Routing & DNS & Pure-Memory Raw Config Preview
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_add_preset_rules(move || {
             let _ = b.routing.install_default_presets();
             if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+                let rules = b.routing.list_rules_sorted().unwrap_or_default();
+                let rule_sets = b.routing.list_rule_sets().unwrap_or_default();
+                let dns = b.db.load_dns_config().unwrap_or_default();
+                sync_routing_ui(&w, &b, &rules, &rule_sets, &dns);
                 R3xAppState::get(&w).set_snackbar_message(b.i18n.t("routing.presets_added").into());
             }
         });
@@ -2577,7 +3442,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                     .tf("routing.rule_invalid", &[("error", &e.to_string())]),
             };
             if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+                let rules = b.routing.list_rules_sorted().unwrap_or_default();
+                let rule_sets = b.routing.list_rule_sets().unwrap_or_default();
+                let dns = b.db.load_dns_config().unwrap_or_default();
+                sync_routing_ui(&w, &b, &rules, &rule_sets, &dns);
                 R3xAppState::get(&w).set_snackbar_message(msg.into());
             }
         });
@@ -2589,7 +3457,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             if let Ok(id) = Uuid::parse_str(id_str.trim()) {
                 let _ = b.routing.toggle_rule(id, enabled);
                 if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
+                    let rules = b.routing.list_rules_sorted().unwrap_or_default();
+                    let rule_sets = b.routing.list_rule_sets().unwrap_or_default();
+                    let dns = b.db.load_dns_config().unwrap_or_default();
+                    sync_routing_ui(&w, &b, &rules, &rule_sets, &dns);
                 }
             }
         });
@@ -2601,7 +3472,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             if let Ok(id) = Uuid::parse_str(id_str.trim()) {
                 let _ = b.routing.delete_rule(id);
                 if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
+                    let rules = b.routing.list_rules_sorted().unwrap_or_default();
+                    let rule_sets = b.routing.list_rule_sets().unwrap_or_default();
+                    let dns = b.db.load_dns_config().unwrap_or_default();
+                    sync_routing_ui(&w, &b, &rules, &rule_sets, &dns);
                 }
             }
         });
@@ -2689,20 +3563,17 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let settings = b.db.load_settings().unwrap_or_default();
             let rules = b.routing.list_rules_sorted().unwrap_or_default();
             let dns = b.db.load_dns_config().unwrap_or_default();
-            let profiles = b.db.list_profiles().unwrap_or_default();
             let selected = settings
                 .selected_profile_id
-                .and_then(|id| profiles.into_iter().find(|p| p.id == id));
+                .and_then(|id| b.db.get_profile(id).ok().flatten());
 
             let preview = if let Some(prof) = selected {
-                let work_dir = b.paths.cache_dir.join("preview");
-                let _ = fs::create_dir_all(&work_dir);
                 let ctx = CoreConfigContext {
                     profile: prof,
                     mode: settings.preferred_connection_mode,
                     dns,
                     routing_rules: rules.clone(),
-                    work_dir: work_dir.clone(),
+                    work_dir: PathBuf::new(),
                     mixed_port: settings.mixed_port,
                     socks_port: settings.socks_port,
                     http_port: settings.http_port,
@@ -2711,18 +3582,13 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                     tun_interface_name: "r3x-tun0".to_owned(),
                     tun_fd: None,
                 };
-                let b_rt = Arc::clone(&b);
-                let out = b_rt.runtime.block_on(async move {
-                    let res = match core_id {
-                        CoreId::Xray => XrayAdapter::new(None).generate_config(&ctx).await,
-                        CoreId::SingBox => SingBoxAdapter::new(None).generate_config(&ctx).await,
-                        _ => MihomoAdapter::new(None).generate_config(&ctx).await,
-                    };
-                    let _ = fs::remove_dir_all(&work_dir);
-                    res
-                });
-                match out {
-                    Ok(gen_cfg) => Redactor::redact_str(&gen_cfg.config_contents),
+                let rendered = match core_id {
+                    CoreId::Xray => XrayAdapter::render_config_preview(&ctx),
+                    CoreId::SingBox => SingBoxAdapter::render_config_preview(&ctx),
+                    _ => MihomoAdapter::render_config_preview(&ctx),
+                };
+                match rendered {
+                    Ok(raw) => Redactor::redact_str(&raw),
                     Err(err) => {
                         let fallback = preview_core_routing(core_id, &rules);
                         format!("// Full config N/A ({err})\n// Routing preview:\n{fallback:#}")
@@ -2746,7 +3612,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         state.on_clear_connection_history(move || {
             let _ = b.db.clear_connection_history();
             if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+                sync_history_ui(&w, &b, &[]);
             }
         });
     }
@@ -2756,7 +3622,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         state.on_connections_search_changed(move |query| {
             if let Some(w) = u.upgrade() {
                 R3xAppState::get(&w).set_connections_search(query);
-                sync_all_models(&w, &b);
+                let history = b.db.list_connection_history(50).unwrap_or_default();
+                sync_history_ui(&w, &b, &history);
+                sync_connection_and_telemetry_ui(&w, &b);
             }
         });
     }
@@ -2786,7 +3654,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
+        let ops = Arc::clone(&op_tokens);
         state.on_run_network_doctor(move || {
+            let cancel = next_op_token(&mut ops.lock().doctor, &b.shutdown_token);
             if let Some(w) = u.upgrade() {
                 let st = R3xAppState::get(&w);
                 st.set_doctor_running(true);
@@ -2797,9 +3667,8 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             b.runtime.spawn(async move {
                 let settings = b_bg.db.load_settings().unwrap_or_default();
                 let dns = b_bg.db.load_dns_config().unwrap_or_default();
-                let active_profile = settings
-                    .selected_profile_id
-                    .and_then(|id| b_bg.db.get_profile(id).ok().flatten());
+                let active_profile = resolve_selected_profile(&b_bg, &settings);
+                let proxy_url = active_local_proxy_url(&b_bg);
                 let doctor = NetworkDoctor::new(DiagnosticContext {
                     db: Arc::clone(&b_bg.db),
                     engine: Arc::clone(&b_bg.engine),
@@ -2810,7 +3679,10 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                     tls_probe_url: None,
                     dns_lookup_host: None,
                 });
-                let report = doctor.run_all().await;
+                let report = doctor.run_all_with_proxy(proxy_url.as_deref()).await;
+                if cancel.is_cancelled() {
+                    return;
+                }
                 let redacted_text = export_redacted_report(&report);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
@@ -2835,22 +3707,23 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                             .map(|r| {
                                 let (key, label) = match r.status {
                                     DiagnosticStatus::Passed => {
-                                        ("passed", b_bg.i18n.t("diag.status_passed"))
+                                        ("passed", b_bg.i18n.t_shared("diag.status_passed"))
                                     }
                                     DiagnosticStatus::Warning => {
-                                        ("warning", b_bg.i18n.t("diag.status_warning"))
+                                        ("warning", b_bg.i18n.t_shared("diag.status_warning"))
                                     }
                                     DiagnosticStatus::Failed => {
-                                        ("failed", b_bg.i18n.t("diag.status_failed"))
+                                        ("failed", b_bg.i18n.t_shared("diag.status_failed"))
                                     }
-                                    DiagnosticStatus::Unsupported => {
-                                        ("unsupported", b_bg.i18n.t("diag.status_unsupported"))
-                                    }
+                                    DiagnosticStatus::Unsupported => (
+                                        "unsupported",
+                                        b_bg.i18n.t_shared("diag.status_unsupported"),
+                                    ),
                                     DiagnosticStatus::Running => {
-                                        ("running", b_bg.i18n.t("diag.status_running"))
+                                        ("running", b_bg.i18n.t_shared("diag.status_running"))
                                     }
                                     DiagnosticStatus::NotTested => {
-                                        ("not_tested", b_bg.i18n.t("diag.status_not_tested"))
+                                        ("not_tested", b_bg.i18n.t_shared("diag.status_not_tested"))
                                     }
                                 };
                                 let (summary, suggested_action) =
@@ -2859,7 +3732,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                                     id: format!("{:?}", r.check_id).into(),
                                     title: format_check_title(r.check_id, &b_bg.i18n).into(),
                                     status_key: key.into(),
-                                    status_label: label.into(),
+                                    status_label: label,
                                     summary: summary.into(),
                                     technical_details: r.technical_details.clone().into(),
                                     suggested_action: suggested_action.into(),
@@ -2906,7 +3779,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 if txt.is_empty() {
                     st.set_snackbar_message(b.i18n.t("diag.run_doctor_first").into());
                 } else {
-                    let copied = copy_text_to_clipboard(&txt).is_ok();
+                    let copied = copy_text_to_clipboard(&txt, false).is_ok();
                     st.set_active_modal("report_preview".into());
                     if copied {
                         st.set_snackbar_message(b.i18n.t("diag.report_copied").into());
@@ -2972,7 +3845,7 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 return;
             }
             let payload = lines.join("\n");
-            let msg = match copy_text_to_clipboard(&payload) {
+            let msg = match copy_text_to_clipboard(&payload, false) {
                 Ok(()) => b
                     .i18n
                     .tf("diag.logs_exported", &[("count", &lines.len().to_string())]),
@@ -2996,23 +3869,24 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
-        let ops = Arc::clone(&install_ops_in_flight);
+        let ops = Arc::clone(&op_tokens);
         state.on_set_preferred_core(move |slug| {
-            if let Some(core_id) = core_id_from_slug(&slug)
-                && let Ok(mut s) = b.db.load_settings()
-            {
+            if let Some(core_id) = core_id_from_slug(&slug) {
+                let prev = b.cached_settings.read().global_core_preference;
                 let already_preferred =
-                    matches!(s.global_core_preference, CorePreference::Preferred(id) if id == core_id);
-                s.global_core_preference = if already_preferred {
-                    CorePreference::Auto
-                } else {
-                    CorePreference::Preferred(core_id)
-                };
-                let _ = b.db.save_settings(&s);
-                if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
+                    matches!(prev, CorePreference::Preferred(id) if id == core_id);
+                if let Ok(settings) = update_and_save_settings(&b, |s| {
+                    s.global_core_preference = if already_preferred {
+                        CorePreference::Auto
+                    } else {
+                        CorePreference::Preferred(core_id)
+                    };
+                }) && let Some(w) = u.upgrade()
+                {
+                    sync_cores_ui(&w, &b, &settings);
+                    sync_settings_ui(&w, &b, &settings);
                     let st = R3xAppState::get(&w);
-                    if ops.load(Ordering::SeqCst) == 0 {
+                    if ops.lock().install_ops_in_flight == 0 {
                         st.set_core_install_busy(false);
                         st.set_core_install_status("".into());
                     }
@@ -3020,7 +3894,8 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                         if already_preferred {
                             b.i18n.t("cores.auto_set")
                         } else {
-                            b.i18n.tf("cores.pref_set", &[("name", core_id.display_name())])
+                            b.i18n
+                                .tf("cores.pref_set", &[("name", core_id.display_name())])
                         }
                         .into(),
                     );
@@ -3031,20 +3906,20 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
-        let ops = Arc::clone(&install_ops_in_flight);
+        let ops = Arc::clone(&op_tokens);
         state.on_reset_core_auto(move || {
-            if let Ok(mut s) = b.db.load_settings() {
-                s.global_core_preference = CorePreference::Auto;
-                let _ = b.db.save_settings(&s);
-                if let Some(w) = u.upgrade() {
-                    sync_all_models(&w, &b);
-                    let st = R3xAppState::get(&w);
-                    if ops.load(Ordering::SeqCst) == 0 {
-                        st.set_core_install_busy(false);
-                        st.set_core_install_status("".into());
-                    }
-                    st.set_snackbar_message(b.i18n.t("cores.auto_set").into());
+            if let Ok(settings) =
+                update_and_save_settings(&b, |s| s.global_core_preference = CorePreference::Auto)
+                && let Some(w) = u.upgrade()
+            {
+                sync_cores_ui(&w, &b, &settings);
+                sync_settings_ui(&w, &b, &settings);
+                let st = R3xAppState::get(&w);
+                if ops.lock().install_ops_in_flight == 0 {
+                    st.set_core_install_busy(false);
+                    st.set_core_install_status("".into());
                 }
+                st.set_snackbar_message(b.i18n.t("cores.auto_set").into());
             }
         });
     }
@@ -3052,32 +3927,45 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_verify_cores_clicked(move || {
-            let discovered = refresh_engine_cores(&b);
-            if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
-                R3xAppState::get(&w).set_snackbar_message(
-                    b.i18n
-                        .tf(
-                            "cores.verified_toast",
-                            &[("count", &discovered.len().to_string())],
-                        )
-                        .into(),
-                );
-            }
+            let b_work = Arc::clone(&b);
+            let b_done = Arc::clone(&b);
+            let u_done = u.clone();
+            run_offloaded(
+                &b,
+                move || refresh_engine_cores(&b_work).len(),
+                move |cnt| {
+                    if let Some(w) = u_done.upgrade() {
+                        let s = b_done.cached_settings.read().clone();
+                        sync_cores_ui(&w, &b_done, &s);
+                        sync_connection_and_telemetry_ui(&w, &b_done);
+                        R3xAppState::get(&w).set_snackbar_message(
+                            b_done
+                                .i18n
+                                .tf("cores.verified_toast", &[("count", &cnt.to_string())])
+                                .into(),
+                        );
+                    }
+                },
+            );
         });
     }
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
-        let ops = Arc::clone(&install_ops_in_flight);
+        let ops = Arc::clone(&op_tokens);
         state.on_install_core(move |slug| {
             let Some(core_id) = core_id_from_slug(&slug) else {
                 return;
             };
-            ops.fetch_add(1, Ordering::SeqCst);
+            let cancel = {
+                let mut guard = ops.lock();
+                guard.install_ops_in_flight += 1;
+                next_op_token(&mut guard.cores, &b.shutdown_token)
+            };
             if let Some(w) = u.upgrade() {
                 let st = R3xAppState::get(&w);
                 st.set_core_install_busy(true);
+                st.set_core_install_progress(0.0);
                 st.set_core_install_status(
                     b.i18n
                         .tf("cores.downloading_one", &[("name", core_id.display_name())])
@@ -3088,13 +3976,42 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let u_bg = u.clone();
             let ops_bg = Arc::clone(&ops);
             b.runtime.spawn(async move {
-                let res = download_and_install_core(&b_bg.core_manager, core_id).await;
+                if cancel.is_cancelled() {
+                    let remaining = {
+                        let mut guard = ops_bg.lock();
+                        guard.install_ops_in_flight = guard.install_ops_in_flight.saturating_sub(1);
+                        guard.install_ops_in_flight
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = u_bg.upgrade() {
+                            R3xAppState::get(&w).set_core_install_busy(remaining > 0);
+                        }
+                    });
+                    return;
+                }
+                let u_prog = u_bg.clone();
+                let res =
+                    download_and_install_core_with_progress(&b_bg.core_manager, core_id, |p| {
+                        let pct = (f32::from(p.percent) / 100.0).clamp(0.0, 1.0);
+                        let u_p = u_prog.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = u_p.upgrade() {
+                                R3xAppState::get(&w).set_core_install_progress(pct);
+                            }
+                        });
+                    })
+                    .await;
                 let _discovered = refresh_engine_cores(&b_bg);
-                let remaining = ops_bg.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                let remaining = {
+                    let mut guard = ops_bg.lock();
+                    guard.install_ops_in_flight = guard.install_ops_in_flight.saturating_sub(1);
+                    guard.install_ops_in_flight
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
                         let st = R3xAppState::get(&w);
                         st.set_core_install_busy(remaining > 0);
+                        st.set_core_install_progress(0.0);
                         match res {
                             Ok(rec) => {
                                 let ok_msg = b_bg.i18n.tf(
@@ -3118,7 +4035,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                                 st.set_snackbar_message(err_msg.into());
                             }
                         }
-                        sync_all_models(&w, &b_bg);
+                        let s = b_bg.cached_settings.read().clone();
+                        sync_cores_ui(&w, &b_bg, &s);
+                        sync_connection_and_telemetry_ui(&w, &b_bg);
                     }
                 });
             });
@@ -3131,29 +4050,42 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
             let Some(core_id) = core_id_from_slug(&slug) else {
                 return;
             };
-            let trimmed = path.trim();
-            let res = b
-                .core_manager
-                .install_from_local_file(core_id, "local", Path::new(trimmed));
-            let _ = refresh_engine_cores(&b);
-            if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
-                let st = R3xAppState::get(&w);
-                let msg = match res {
-                    Ok(rec) => {
-                        st.set_form_core_file_path("".into());
-                        b.i18n.tf(
-                            "cores.installed_local",
-                            &[("name", core_id.display_name()), ("version", &rec.version)],
-                        )
+            let path_buf = PathBuf::from(path.trim());
+            let b_work = Arc::clone(&b);
+            let b_done = Arc::clone(&b);
+            let u_done = u.clone();
+            run_offloaded(
+                &b,
+                move || {
+                    let res = b_work
+                        .core_manager
+                        .install_from_local_file(core_id, "local", &path_buf);
+                    let _ = refresh_engine_cores(&b_work);
+                    res
+                },
+                move |res| {
+                    if let Some(w) = u_done.upgrade() {
+                        let s = b_done.cached_settings.read().clone();
+                        sync_cores_ui(&w, &b_done, &s);
+                        sync_connection_and_telemetry_ui(&w, &b_done);
+                        let st = R3xAppState::get(&w);
+                        let msg = match res {
+                            Ok(rec) => {
+                                st.set_form_core_file_path("".into());
+                                b_done.i18n.tf(
+                                    "cores.installed_local",
+                                    &[("name", core_id.display_name()), ("version", &rec.version)],
+                                )
+                            }
+                            Err(e) => b_done
+                                .i18n
+                                .tf("cores.local_failed", &[("error", &e.to_string())]),
+                        };
+                        st.set_core_install_status(msg.clone().into());
+                        st.set_snackbar_message(msg.into());
                     }
-                    Err(e) => b
-                        .i18n
-                        .tf("cores.local_failed", &[("error", &e.to_string())]),
-                };
-                st.set_core_install_status(msg.clone().into());
-                st.set_snackbar_message(msg.into());
-            }
+                },
+            );
         });
     }
     {
@@ -3184,7 +4116,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                     .tf("cores.uninstall_err", &[("error", &e.to_string())]),
             };
             if let Some(w) = u.upgrade() {
-                sync_all_models(&w, &b);
+                let s = b.cached_settings.read().clone();
+                sync_cores_ui(&w, &b, &s);
+                sync_connection_and_telemetry_ui(&w, &b);
                 R3xAppState::get(&w).set_snackbar_message(msg.into());
             }
         });
@@ -3192,32 +4126,67 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
     {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
-        let ops = Arc::clone(&install_ops_in_flight);
+        let ops = Arc::clone(&op_tokens);
         state.on_install_recommended_cores(move || {
-            ops.fetch_add(1, Ordering::SeqCst);
+            let cancel = {
+                let mut guard = ops.lock();
+                guard.install_ops_in_flight += 1;
+                next_op_token(&mut guard.cores, &b.shutdown_token)
+            };
             if let Some(w) = u.upgrade() {
                 let st = R3xAppState::get(&w);
                 st.set_core_install_busy(true);
+                st.set_core_install_progress(0.0);
                 st.set_core_install_status(b.i18n.t("cores.downloading_rec").into());
             }
             let b_bg = Arc::clone(&b);
             let u_bg = u.clone();
             let ops_bg = Arc::clone(&ops);
             b.runtime.spawn(async move {
+                if cancel.is_cancelled() {
+                    let remaining = {
+                        let mut guard = ops_bg.lock();
+                        guard.install_ops_in_flight = guard.install_ops_in_flight.saturating_sub(1);
+                        guard.install_ops_in_flight
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = u_bg.upgrade() {
+                            R3xAppState::get(&w).set_core_install_busy(remaining > 0);
+                        }
+                    });
+                    return;
+                }
+                let (r_xray, r_sb) = tokio::join!(
+                    download_and_install_core_with_progress(
+                        &b_bg.core_manager,
+                        CoreId::Xray,
+                        |_| {}
+                    ),
+                    download_and_install_core_with_progress(
+                        &b_bg.core_manager,
+                        CoreId::SingBox,
+                        |_| {}
+                    ),
+                );
                 let mut ok_names: Vec<&str> = Vec::new();
                 let mut errors: Vec<String> = Vec::new();
-                for core_id in [CoreId::Xray, CoreId::SingBox] {
-                    match download_and_install_core(&b_bg.core_manager, core_id).await {
-                        Ok(_) => ok_names.push(core_id.display_name()),
-                        Err(e) => errors.push(format!("{}: {e}", core_id.display_name())),
+                for (cid, r) in [(CoreId::Xray, r_xray), (CoreId::SingBox, r_sb)] {
+                    match r {
+                        Ok(_) => ok_names.push(cid.display_name()),
+                        Err(e) => errors.push(format!("{}: {e}", cid.display_name())),
                     }
                 }
                 let _ = refresh_engine_cores(&b_bg);
-                let remaining = ops_bg.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                let remaining = {
+                    let mut guard = ops_bg.lock();
+                    guard.install_ops_in_flight = guard.install_ops_in_flight.saturating_sub(1);
+                    guard.install_ops_in_flight
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = u_bg.upgrade() {
                         let st = R3xAppState::get(&w);
                         st.set_core_install_busy(remaining > 0);
+                        st.set_core_install_progress(0.0);
                         let msg = if errors.is_empty() {
                             st.set_error_code("".into());
                             st.set_missing_core_id("".into());
@@ -3230,7 +4199,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                         };
                         st.set_core_install_status(msg.clone().into());
                         st.set_snackbar_message(msg.into());
-                        sync_all_models(&w, &b_bg);
+                        let s = b_bg.cached_settings.read().clone();
+                        sync_cores_ui(&w, &b_bg, &s);
+                        sync_connection_and_telemetry_ui(&w, &b_bg);
                     }
                 });
             });
@@ -3253,10 +4224,9 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
         let u = ui_weak.clone();
         let b = Arc::clone(bootstrap);
         state.on_switch_to_proxy_and_retry(move || {
-            if let Ok(mut s) = b.db.load_settings() {
+            let _ = update_and_save_settings(&b, |s| {
                 s.preferred_connection_mode = ConnectionMode::SystemProxy;
-                let _ = b.db.save_settings(&s);
-            }
+            });
             if let Some(w) = u.upgrade() {
                 let st = R3xAppState::get(&w);
                 st.set_connection_mode_index(1);
@@ -3291,71 +4261,145 @@ fn format_check_title(id: DiagnosticCheckId, i18n: &I18nManager) -> String {
 }
 
 pub fn start_telemetry_timer(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) -> Timer {
-    let settings = bootstrap.db.load_settings().unwrap_or_default();
-    let telemetry_interval_ms = settings.performance_profile.telemetry_interval_ms();
-    let tick_ms = if cfg!(target_os = "android") {
-        125
-    } else {
-        telemetry_interval_ms
-    };
     let timer = Timer::default();
     let u = ui.as_weak();
     let b = Arc::clone(bootstrap);
     let last_telemetry: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+    let last_android_notif: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
+    let last_log_count: Rc<RefCell<(usize, i32, String)>> =
+        Rc::new(RefCell::new((0, -1, String::new())));
     let snack_tracker: Rc<RefCell<(String, Option<Instant>)>> =
         Rc::new(RefCell::new((String::new(), None)));
-    timer.start(
-        TimerMode::Repeated,
-        Duration::from_millis(tick_ms),
-        move || {
-            if let Some(w) = u.upgrade() {
-                let st = R3xAppState::get(&w);
-                #[cfg(target_os = "android")]
-                {
-                    st.set_safe_area_top(crate::android_jni::android_safe_area_top_dp());
-                    st.set_safe_area_bottom(crate::android_jni::android_safe_area_bottom_dp());
-                    st.set_ime_bottom(crate::android_jni::android_ime_bottom_dp());
-                }
 
-                let run_telemetry = {
-                    let mut last = last_telemetry.borrow_mut();
-                    match *last {
-                        None => {
-                            *last = Some(Instant::now());
-                            true
-                        }
-                        Some(ts)
-                            if ts.elapsed() >= Duration::from_millis(telemetry_interval_ms) =>
-                        {
-                            *last = Some(Instant::now());
-                            true
-                        }
-                        Some(_) => false,
-                    }
-                };
-                if run_telemetry {
-                    sync_connection_and_telemetry_ui(&w, &b);
-                }
+    #[cfg(target_os = "android")]
+    let last_revoked_seq: Rc<RefCell<u64>> =
+        Rc::new(RefCell::new(crate::android_jni::vpn_revoked_seq()));
 
-                let cur = st.get_snackbar_message().to_string();
-                let mut tracker = snack_tracker.borrow_mut();
-                if cur.is_empty() {
-                    tracker.0.clear();
-                    tracker.1 = None;
-                } else if cur != tracker.0 {
-                    tracker.0 = cur;
-                    tracker.1 = Some(Instant::now());
-                } else if tracker
-                    .1
-                    .is_some_and(|shown_at| shown_at.elapsed() >= Duration::from_secs(4))
-                {
-                    st.set_snackbar_message("".into());
-                    tracker.0.clear();
-                    tracker.1 = None;
+    timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+        let Some(w) = u.upgrade() else { return };
+        let st = R3xAppState::get(&w);
+
+        // Handle external actions on Android (Widget / QS Tile / Notification Pause-Resume)
+        #[cfg(target_os = "android")]
+        {
+            let cur_seq = crate::android_jni::vpn_revoked_seq();
+            if cur_seq != *last_revoked_seq.borrow() {
+                *last_revoked_seq.borrow_mut() = cur_seq;
+                let cstate = b.engine.connection_state();
+                if matches!(cstate, ConnectionState::Connected) || cstate.is_busy() {
+                    let b_rev = Arc::clone(&b);
+                    let u_rev = u.clone();
+                    b.runtime.spawn(async move {
+                        disconnect_active_tunnel(&b_rev, false).await;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = u_rev.upgrade() {
+                                sync_all_models(&w, &b_rev);
+                            }
+                        });
+                    });
                 }
             }
-        },
-    );
+            if let Some(ext_act) = crate::android_jni::take_pending_external_action() {
+                match ext_act.as_str() {
+                    "connect" => {
+                        if matches!(b.engine.connection_state(), ConnectionState::Disconnected) {
+                            st.invoke_hero_action_clicked();
+                        }
+                    }
+                    "disconnect" => {
+                        let cs = b.engine.connection_state();
+                        if matches!(cs, ConnectionState::Connected) || cs.is_busy() {
+                            st.invoke_hero_action_clicked();
+                        } else if b.vpn_paused.swap(false, Ordering::Release) {
+                            push_android_state(&b);
+                            sync_connection_and_telemetry_ui(&w, &b);
+                        }
+                    }
+                    "toggle" => st.invoke_hero_action_clicked(),
+                    "pause" | "resume" => st.invoke_pause_resume_clicked(),
+                    _ => {}
+                }
+            }
+        }
+
+        // Adaptive cadence: honor PerformanceProfile when connected/active; back off when idle or backgrounded
+        let connected_or_busy = {
+            let cs = b.engine.connection_state();
+            matches!(cs, ConnectionState::Connected) || cs.is_busy()
+        };
+        #[cfg(target_os = "android")]
+        let in_fg = crate::android_jni::is_app_in_foreground();
+        #[cfg(not(target_os = "android"))]
+        let in_fg = true;
+
+        let configured_ms = b.telemetry_interval_ms.load(Ordering::Acquire).max(250);
+        let effective_ms = if !in_fg {
+            5000
+        } else if connected_or_busy || b.provisioning_active.load(Ordering::Acquire) {
+            configured_ms
+        } else {
+            configured_ms.max(4000)
+        };
+
+        let run_telemetry = {
+            let mut last = last_telemetry.borrow_mut();
+            match *last {
+                None => {
+                    *last = Some(Instant::now());
+                    true
+                }
+                Some(ts) if ts.elapsed() >= Duration::from_millis(effective_ms) => {
+                    *last = Some(Instant::now());
+                    true
+                }
+                Some(_) => false,
+            }
+        };
+        if run_telemetry {
+            sync_connection_and_telemetry_ui(&w, &b);
+        }
+
+        if connected_or_busy {
+            let mut n_last = last_android_notif.borrow_mut();
+            let should_push = n_last.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+            if should_push {
+                *n_last = Some(Instant::now());
+                push_android_state(&b);
+            }
+        } else {
+            *last_android_notif.borrow_mut() = None;
+        }
+
+        // Refresh logs ONLY when viewer is visible AND log count/tab/search changed
+        let dtab = st.get_diagnostics_tab();
+        if st.get_current_nav() == 5 && dtab >= 2 {
+            let cur_len = b.logs.len(None);
+            let cur_search = st.get_log_search().to_string();
+            let mut prev = last_log_count.borrow_mut();
+            if prev.0 != cur_len || prev.1 != dtab || prev.2 != cur_search {
+                *prev = (cur_len, dtab, cur_search);
+                sync_logs_to_ui(&w, &b);
+            }
+        }
+
+        // Snackbar 4-second auto-dismiss
+        let cur = st.get_snackbar_message().to_string();
+        let mut tracker = snack_tracker.borrow_mut();
+        if cur.is_empty() {
+            tracker.0.clear();
+            tracker.1 = None;
+        } else if cur != tracker.0 {
+            tracker.0 = cur;
+            tracker.1 = Some(Instant::now());
+        } else if tracker
+            .1
+            .is_some_and(|shown_at| shown_at.elapsed() >= Duration::from_secs(4))
+        {
+            st.set_snackbar_message("".into());
+            tracker.0.clear();
+            tracker.1 = None;
+        }
+    });
     timer
 }
 
