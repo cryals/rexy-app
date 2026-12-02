@@ -21,9 +21,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-fn open_cli_db(paths: &AppPaths) -> Result<R3xDatabase, R3xError> {
-    R3xDatabase::open_with_secret_store(&paths.db_path, create_default_secret_store())
-        .map(|res| res.db)
+fn open_cli_db_with_store(
+    paths: &AppPaths,
+    secret_store: std::sync::Arc<dyn r3x_storage::SecretStore>,
+) -> Result<R3xDatabase, R3xError> {
+    R3xDatabase::open_with_secret_store(&paths.db_path, secret_store).map(|res| res.db)
 }
 
 #[derive(Parser)]
@@ -197,9 +199,12 @@ fn parse_core_id(raw: &str) -> Result<CoreId, R3xError> {
     Err(R3xError::Validation(format!("unknown core id '{raw}'")))
 }
 
-fn build_baseline_diagnostics(paths: &AppPaths) -> Result<DiagnosticReport, R3xError> {
+fn build_baseline_diagnostics(
+    paths: &AppPaths,
+    secret_store: &std::sync::Arc<dyn r3x_storage::SecretStore>,
+) -> Result<DiagnosticReport, R3xError> {
     let settings = {
-        let db = open_cli_db(paths)?;
+        let db = open_cli_db_with_store(paths, Arc::clone(secret_store))?;
         db.load_settings()?
     };
     let core_mgr = CoreManager::new(paths.cores_dir.clone(), None)
@@ -291,7 +296,14 @@ fn build_baseline_diagnostics(paths: &AppPaths) -> Result<DiagnosticReport, R3xE
 async fn execute(cli: Cli) -> Result<(), R3xError> {
     let paths = AppPaths::from_env_or_system()?;
     paths.ensure_all_dirs()?;
+    execute_with_paths_and_store(cli, &paths, create_default_secret_store()).await
+}
 
+async fn execute_with_paths_and_store(
+    cli: Cli,
+    paths: &AppPaths,
+    secret_store: std::sync::Arc<dyn r3x_storage::SecretStore>,
+) -> Result<(), R3xError> {
     match cli.command {
         Commands::Version => {
             #[derive(Serialize)]
@@ -319,7 +331,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             )
         }
         Commands::Status => {
-            let client = read_ipc_client(&paths)?;
+            let client = read_ipc_client(paths)?;
             let resp = client.send(IpcCommand::GetStatus).await?;
             match resp.payload {
                 IpcPayload::Status { state, session } => {
@@ -343,7 +355,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Connect(args) => {
-            let db = open_cli_db(&paths)?;
+            let db = open_cli_db_with_store(paths, Arc::clone(&secret_store))?;
             let target_id = if let Some(ref query) = args.profile {
                 if let Ok(uuid) = Uuid::parse_str(query) {
                     uuid
@@ -363,7 +375,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                     .ok_or_else(|| R3xError::Validation("no profiles stored".to_owned()))?
             };
 
-            let client = read_ipc_client(&paths)?;
+            let client = read_ipc_client(paths)?;
             let resp = client
                 .send(IpcCommand::Connect {
                     profile_id: target_id,
@@ -379,7 +391,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Disconnect => {
-            let client = read_ipc_client(&paths)?;
+            let client = read_ipc_client(paths)?;
             match client.send(IpcCommand::Disconnect).await?.payload {
                 IpcPayload::Ok => print_output(cli.json, &"disconnected", "Disconnected"),
                 IpcPayload::Error(e) => Err(R3xError::Ipc(format!("{}: {}", e.code, e.message))),
@@ -387,7 +399,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Reconnect => {
-            let client = read_ipc_client(&paths)?;
+            let client = read_ipc_client(paths)?;
             match client.send(IpcCommand::Reconnect).await?.payload {
                 IpcPayload::Status { state, session } => {
                     print_output(cli.json, &session, &format!("Reconnected: {state}"))
@@ -397,88 +409,87 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
                 _ => Ok(()),
             }
         }
-        Commands::Profiles(cmd) => {
-            let db = open_cli_db(&paths)?;
-            match cmd.sub {
-                ProfilesSub::List => {
-                    let list: Vec<_> = db
-                        .list_profiles()?
-                        .into_iter()
-                        .map(|p| p.redacted_summary())
-                        .collect();
-                    let human = list
-                        .iter()
-                        .map(|p| {
-                            format!(
-                                "{} | {} | {} | {}:{}",
-                                p.id,
-                                p.effective_name(),
-                                p.protocol.protocol_type.display_name(),
-                                p.endpoint.host,
-                                p.endpoint.port
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    print_output(
-                        cli.json,
-                        &list,
-                        if human.is_empty() {
-                            "No profiles stored."
-                        } else {
-                            &human
-                        },
-                    )
-                }
-                ProfilesSub::Validate { target } => {
-                    let (bytes, source) = load_target_bytes(&target)?;
-                    let parsed = parse_import_payload(&bytes, source)?;
-                    #[derive(Serialize)]
-                    struct ValidOut {
-                        valid: bool,
-                        count: usize,
-                        deduplicated: usize,
-                    }
-                    let out = ValidOut {
-                        valid: true,
-                        count: parsed.profiles.len(),
-                        deduplicated: parsed.deduplicated_count,
-                    };
-                    print_output(
-                        cli.json,
-                        &out,
-                        &format!("Valid: {} profile(s) parsed", out.count),
-                    )
-                }
-                ProfilesSub::Import { target } => {
-                    let (bytes, source) = load_target_bytes(&target)?;
-                    let parsed = match source {
-                        ProfileSource::ImportedUri => {
-                            let p = parse_profile_uri(
-                                std::str::from_utf8(&bytes).unwrap_or_default(),
-                                ProfileSource::ImportedUri,
-                            )?;
-                            vec![p]
-                        }
-                        other => parse_import_payload(&bytes, other)?.profiles,
-                    };
-                    db.upsert_profiles_batch(&parsed)?;
-                    #[derive(Serialize)]
-                    struct ImportedOut {
-                        imported: usize,
-                    }
-                    print_output(
-                        cli.json,
-                        &ImportedOut {
-                            imported: parsed.len(),
-                        },
-                        &format!("Imported {} profile(s)", parsed.len()),
-                    )
-                }
+        Commands::Profiles(cmd) => match cmd.sub {
+            ProfilesSub::List => {
+                let db = open_cli_db_with_store(paths, Arc::clone(&secret_store))?;
+                let list: Vec<_> = db
+                    .list_profiles()?
+                    .into_iter()
+                    .map(|p| p.redacted_summary())
+                    .collect();
+                let human = list
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} | {} | {} | {}:{}",
+                            p.id,
+                            p.effective_name(),
+                            p.protocol.protocol_type.display_name(),
+                            p.endpoint.host,
+                            p.endpoint.port
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                print_output(
+                    cli.json,
+                    &list,
+                    if human.is_empty() {
+                        "No profiles stored."
+                    } else {
+                        &human
+                    },
+                )
             }
-        }
+            ProfilesSub::Validate { target } => {
+                let (bytes, source) = load_target_bytes(&target)?;
+                let parsed = parse_import_payload(&bytes, source)?;
+                #[derive(Serialize)]
+                struct ValidOut {
+                    valid: bool,
+                    count: usize,
+                    deduplicated: usize,
+                }
+                let out = ValidOut {
+                    valid: true,
+                    count: parsed.profiles.len(),
+                    deduplicated: parsed.deduplicated_count,
+                };
+                print_output(
+                    cli.json,
+                    &out,
+                    &format!("Valid: {} profile(s) parsed", out.count),
+                )
+            }
+            ProfilesSub::Import { target } => {
+                let db = open_cli_db_with_store(paths, Arc::clone(&secret_store))?;
+                let (bytes, source) = load_target_bytes(&target)?;
+                let parsed = match source {
+                    ProfileSource::ImportedUri => {
+                        let p = parse_profile_uri(
+                            std::str::from_utf8(&bytes).unwrap_or_default(),
+                            ProfileSource::ImportedUri,
+                        )?;
+                        vec![p]
+                    }
+                    other => parse_import_payload(&bytes, other)?.profiles,
+                };
+                db.upsert_profiles_batch(&parsed)?;
+                #[derive(Serialize)]
+                struct ImportedOut {
+                    imported: usize,
+                }
+                print_output(
+                    cli.json,
+                    &ImportedOut {
+                        imported: parsed.len(),
+                    },
+                    &format!("Imported {} profile(s)", parsed.len()),
+                )
+            }
+        },
         Commands::Subscriptions(cmd) => {
-            let db = Arc::new(open_cli_db(&paths)?);
+            let db = Arc::new(open_cli_db_with_store(paths, Arc::clone(&secret_store))?);
             match cmd.sub {
                 SubscriptionsSub::List => {
                     let subs: Vec<_> = db
@@ -620,7 +631,10 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Diagnostics(cmd) => {
-            let report = Redactor::redact_diagnostic_report(&build_baseline_diagnostics(&paths)?);
+            let report = Redactor::redact_diagnostic_report(&build_baseline_diagnostics(
+                paths,
+                &secret_store,
+            )?);
             match cmd.sub {
                 DiagnosticsSub::Run => {
                     let human = report
@@ -644,7 +658,7 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             }
         }
         Commands::Logs(args) => {
-            let client = read_ipc_client(&paths)?;
+            let client = read_ipc_client(paths)?;
             let cat =
                 args.category
                     .as_deref()
@@ -698,5 +712,56 @@ async fn execute(cli: Cli) -> Result<(), R3xError> {
             let report = recover_network_state(&paths.cache_dir, backend.as_ref())?;
             print_output(cli.json, &report, &report.notes.join("\n"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use r3x_storage::MemorySecretStore;
+
+    #[tokio::test]
+    async fn profiles_validate_skips_db_and_import_list_redact_secrets_with_memory_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path());
+        paths.ensure_all_dirs().expect("ensure dirs");
+        let store: Arc<dyn r3x_storage::SecretStore> = Arc::new(MemorySecretStore::new());
+        let raw_uuid = "11111111-2222-3333-4444-555555555555";
+        let uri = format!("vless://{raw_uuid}@198.51.100.5:443#CliUnitNode");
+
+        let validate_cli =
+            Cli::try_parse_from(["r3x", "--json", "profiles", "validate", &uri]).expect("parse");
+        execute_with_paths_and_store(validate_cli, &paths, Arc::clone(&store))
+            .await
+            .expect("validate succeeds");
+        assert!(
+            !paths.db_path.exists(),
+            "validate must not eagerly create SQLite DB or touch credential store"
+        );
+
+        let import_cli =
+            Cli::try_parse_from(["r3x", "--json", "profiles", "import", &uri]).expect("parse");
+        execute_with_paths_and_store(import_cli, &paths, Arc::clone(&store))
+            .await
+            .expect("import succeeds with MemorySecretStore");
+
+        let list_cli = Cli::try_parse_from(["r3x", "--json", "profiles", "list"]).expect("parse");
+        execute_with_paths_and_store(list_cli, &paths, Arc::clone(&store))
+            .await
+            .expect("list succeeds with MemorySecretStore");
+
+        let db = open_cli_db_with_store(&paths, Arc::clone(&store)).expect("reopen db");
+        let profiles = db.list_profiles().expect("list profiles");
+        assert_eq!(profiles.len(), 1);
+        let summary_json = serde_json::to_string(&profiles[0].redacted_summary()).expect("json");
+        assert!(
+            !summary_json.contains(raw_uuid),
+            "redacted profile summary leaked raw UUID: {summary_json}"
+        );
+        let db_bytes = fs::read(&paths.db_path).expect("read db bytes");
+        assert!(
+            !String::from_utf8_lossy(&db_bytes).contains(raw_uuid),
+            "raw UUID leaked into SQLite database bytes"
+        );
     }
 }
