@@ -552,6 +552,12 @@ impl CoreManager {
             return Ok(rec.binary_path);
         }
         if let Some(bundled) = self.discover_bundled_binary(core_id) {
+            let sidecar = PathBuf::from(format!("{}.sha256", bundled.binary_path.display()));
+            if sidecar.is_file() {
+                let raw = std::fs::read_to_string(&sidecar)?;
+                let expected = raw.split_whitespace().next().unwrap_or("").trim();
+                verify_sha256_file(&bundled.binary_path, expected)?;
+            }
             return Ok(bundled.binary_path);
         }
         Err(R3xError::CoreNotInstalled(core_id.to_string()))

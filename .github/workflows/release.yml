@@ -149,6 +149,7 @@ jobs:
             (cd platform/android && gradle assembleRelease)
             rm -f "$RUNNER_TEMP/r3x-release.jks"
           else
+            echo "::warning::R3X_KEYSTORE_BASE64 is not configured; falling back to debug signing (-Pr3xAllowDebugSigning=true)"
             (cd platform/android && gradle assembleRelease -Pr3xAllowDebugSigning=true)
           fi
           APK_SRC=$(ls -1 platform/android/app/build/outputs/apk/release/*arm64-v8a*.apk platform/android/app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)

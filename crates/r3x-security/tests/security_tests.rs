@@ -13,17 +13,27 @@ use zip::write::SimpleFileOptions;
 
 #[test]
 fn redacts_uris_json_ini_and_diagnostics() {
-    let raw = r#"connecting vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=secretPubKey&sid=abcd#Node {"password":"mySecretPassword","token":"tok123","id":"uuid-hidden"} PrivateKey = myWgPrivKey Authorization: Bearer abcdef123456 vmess://eyJhZGQiOiIxOTguNTEuMTAwLjEifQ==" --password supersecret"#;
+    let raw = r#"connecting vless://11111111-2222-3333-4444-555555555555@example.com:443?pbk=secretPubKey&sid=abcd#Node {"password":"mySecretPassword","token":"tok123","id":"uuid-hidden"} PrivateKey = myWgPrivKey uuid: yamlUuidSecret private-key: yamlPrivKey psk: snellPskSecret Authorization: Bearer abcdef123456 vmess://eyJhZGQiOiIxOTguNTEuMTAwLjEifQ==" --password supersecret"#;
     let redacted = Redactor::redact_str(raw);
     assert!(!redacted.contains("11111111-2222-3333-4444-555555555555"));
     assert!(!redacted.contains("secretPubKey"));
     assert!(!redacted.contains("mySecretPassword"));
     assert!(!redacted.contains("tok123"));
     assert!(!redacted.contains("uuid-hidden"));
+    assert!(!redacted.contains("yamlUuidSecret"));
+    assert!(!redacted.contains("yamlPrivKey"));
+    assert!(!redacted.contains("snellPskSecret"));
     assert!(!redacted.contains("abcdef123456"));
     assert!(!redacted.contains("eyJhZGQiOiIxOTguNTEuMTAwLjEifQ"));
     assert!(!redacted.contains("supersecret"));
     assert!(redacted.contains("[REDACTED]"));
+
+    let err_url = r3x_security::redact_url_paths(
+        "subscription request failed for url (https://user:pass@sub.example.net/api/v1/sub/secretToken123?flag=1)",
+    );
+    assert!(!err_url.contains("secretToken123"));
+    assert!(!err_url.contains("pass"));
+    assert!(err_url.contains("https://sub.example.net/[REDACTED]"));
 
     let report = DiagnosticReport {
         generated_at: chrono::Utc::now(),

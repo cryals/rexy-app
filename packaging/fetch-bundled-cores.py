@@ -165,9 +165,15 @@ def _extract_binary(archive_name: str, raw: bytes, binary_names: tuple[str, ...]
 
 
 def bundle_core(repo: str, patterns: tuple[str, ...], inner_names: tuple[str, ...], dest: pathlib.Path) -> None:
-    if dest.is_file() and dest.stat().st_size > 1024 * 1024:
-        print(f"[bundle] Reusing existing bundled core: {dest} ({dest.stat().st_size} B)")
-        return
+    sidecar = pathlib.Path(f"{dest}.sha256")
+    if dest.is_file() and dest.stat().st_size > 1024 * 1024 and sidecar.is_file():
+        recorded = sidecar.read_text(encoding="utf-8", errors="ignore").strip().split()[0:1]
+        expected = recorded[0].lower() if recorded else ""
+        actual = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
+        if len(expected) == 64 and actual == expected:
+            print(f"[bundle] Reusing verified cached core: {dest} ({dest.stat().st_size} B)")
+            return
+        print(f"[bundle] Cached core checksum mismatch or missing for {dest}; re-downloading...")
     release_raw = _fetch_bytes(
         f"https://api.github.com/repos/{repo}/releases/latest",
         accept="application/vnd.github+json",
@@ -181,6 +187,7 @@ def bundle_core(repo: str, patterns: tuple[str, ...], inner_names: tuple[str, ..
     binary = _extract_binary(name, payload, inner_names)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(binary)
+    sidecar.write_text(f"{hashlib.sha256(binary).hexdigest().lower()}  {dest.name}\n", encoding="utf-8")
     if os.name != "nt":
         dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     print(f"[bundle] Installed {dest} ({len(binary)} bytes)")

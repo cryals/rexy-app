@@ -306,7 +306,7 @@ impl SingBoxAdapter {
         let primary_raw = dns.primary.address.trim();
         let detour_proxy =
             !matches!(dns.leak_protection, DnsLeakProtectionMode::Off) || use_bridged_tun;
-        match dns.primary.mode {
+        let (mut dns_cfg, resolver_tag) = match dns.primary.mode {
             DnsMode::System => (
                 json!({
                     "servers": [Self::bootstrap_dns_server("primary-dns", use_bridged_tun)]
@@ -408,7 +408,26 @@ impl SingBoxAdapter {
                     "dns-local",
                 )
             }
+        };
+
+        if matches!(dns.leak_protection, DnsLeakProtectionMode::FakeIp) {
+            if let Some(servers) = dns_cfg.get_mut("servers").and_then(Value::as_array_mut) {
+                servers.push(json!({
+                    "type": "fakeip",
+                    "tag": "dns-fakeip",
+                    "inet4_range": "198.18.0.0/15",
+                    "inet6_range": "fc00::/18"
+                }));
+            }
+            dns_cfg["rules"] = json!([
+                {
+                    "query_type": ["A", "AAAA"],
+                    "server": "dns-fakeip"
+                }
+            ]);
         }
+
+        (dns_cfg, resolver_tag)
     }
 
     fn build_route_rules(ctx: &CoreConfigContext) -> Vec<Value> {

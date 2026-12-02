@@ -41,7 +41,7 @@ Produces `r3x-app.exe`, `r3x-daemon.exe`, `r3x.exe`, `cores/{xray.exe,sing-box.e
 
 ### Documentation Portals
 
-Companion **MkDocs Material** dual-portal documentation (`User Portal` + `Developer Portal`) lives in `D:\Rexy\rexy-docs`. Further technical architecture and verification reports reside under [docs/](docs/):
+Companion **MkDocs Material** dual-portal documentation (`User Portal` + `Developer Portal`) lives in the companion [rexy-docs](https://cryals.github.io/rexy-docs/) repository. Further technical architecture and verification reports reside under [docs/](docs/):
 
 - [Core Architecture](docs/CORE-ARCHITECTURE.md)
 - [Core Adapters](docs/CORE-ADAPTERS.md) & [Protocol Matrix](docs/PROTOCOL-SUPPORT.md)

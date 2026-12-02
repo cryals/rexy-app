@@ -83,6 +83,7 @@ object R3xWidgetState {
             .edit()
             .putBoolean(KEY_QS_SHOW_SERVER, show)
             .apply()
+        R3xVpnService.refreshNotification()
         notifyTilesAndWidgets(ctx)
     }
 

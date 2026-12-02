@@ -257,7 +257,10 @@ fn parse_sing_box_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile
         "ssh" => ProtocolType::Ssh,
         _ => return None,
     };
-    let host = ob.get("server")?.as_str()?.to_owned();
+    let host = ob.get("server")?.as_str()?.trim().to_owned();
+    if r3x_security::validate_strict_hostname_or_ip(&host).is_err() {
+        return None;
+    }
     let port = u16::try_from(ob.get("server_port")?.as_u64()?).ok()?;
     let name = ob
         .get("tag")
@@ -360,6 +363,9 @@ fn parse_xray_outbound(ob: &Value, source: &ProfileSource) -> Option<Profile> {
             (h, p, sec)
         }
     };
+    if r3x_security::validate_strict_hostname_or_ip(&host).is_err() {
+        return None;
+    }
     let name = ob
         .get("tag")
         .and_then(Value::as_str)
@@ -467,10 +473,14 @@ fn parse_clash_yaml(
             }
         };
 
-        let Some(host) = item.get("server").and_then(|v| v.as_str()) else {
+        let Some(host) = item.get("server").and_then(|v| v.as_str()).map(str::trim) else {
             skipped = skipped.saturating_add(1);
             continue;
         };
+        if r3x_security::validate_strict_hostname_or_ip(host).is_err() {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
         let Some(port) = item
             .get("port")
             .and_then(|v| v.as_u64())

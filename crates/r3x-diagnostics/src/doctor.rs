@@ -10,50 +10,90 @@ use r3x_network::{
     NetworkInterfaceInfo, TunCapabilityReport, check_tun_capability, create_platform_proxy_backend,
     is_local_port_available, list_network_interfaces,
 };
-use r3x_security::{Redactor, validate_strict_sni_hostname};
+use r3x_security::{Redactor, is_forbidden_ip, validate_strict_public_sni_hostname};
 use r3x_storage::{R3xDatabase, create_default_secret_store};
-use std::net::IpAddr;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, lookup_host};
 
-static SHARED_DOCTOR_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static SHARED_GUARDED_DOCTOR_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static SHARED_TEST_PROBE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
-fn build_doctor_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+struct SsrfSafeDoctorResolver;
+
+impl Resolve for SsrfSafeDoctorResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs = lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            let safe: Vec<SocketAddr> = addrs.filter(|sa| !is_forbidden_ip(sa.ip())).collect();
+            if safe.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("resolved address for '{host}' is forbidden in TLS probe"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(safe.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn build_doctor_tls_client(
+    proxy_url: Option<&str>,
+    enforce_ssrf_guard: bool,
+) -> Result<reqwest::Client, String> {
+    let make_client = |px: Option<&str>, guarded: bool| -> Result<reqwest::Client, String> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root_store =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        let mut builder = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .timeout(Duration::from_secs(4))
+            .user_agent("R3X-TLS-Doctor/1.3");
+        if let Some(proxy_str) = px {
+            let proxy = reqwest::Proxy::all(proxy_str).map_err(|e| e.to_string())?;
+            builder = builder.proxy(proxy);
+        } else if guarded {
+            let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("too many redirects");
+                }
+                let url = attempt.url();
+                if url.scheme() != "https" {
+                    return attempt.error("refusing non-HTTPS redirect in TLS probe");
+                }
+                match url.host_str() {
+                    Some(h) if validate_strict_public_sni_hostname(h).is_ok() => attempt.follow(),
+                    _ => attempt.error("refusing redirect to forbidden or invalid host"),
+                }
+            });
+            builder = builder
+                .https_only(true)
+                .redirect(redirect_policy)
+                .dns_resolver(Arc::new(SsrfSafeDoctorResolver));
+        }
+        builder.build().map_err(|e| e.to_string())
+    };
+
     if proxy_url.is_none() {
-        return SHARED_DOCTOR_CLIENT
-            .get_or_init(|| {
-                let _ = rustls::crypto::ring::default_provider().install_default();
-                let root_store = rustls::RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                );
-                let tls = rustls::ClientConfig::builder()
-                    .with_root_certificates(root_store)
-                    .with_no_client_auth();
-                reqwest::Client::builder()
-                    .use_preconfigured_tls(tls)
-                    .timeout(Duration::from_secs(4))
-                    .user_agent("R3X-TLS-Doctor/1.3")
-                    .build()
-                    .map_err(|e| e.to_string())
-            })
+        let cache = if enforce_ssrf_guard {
+            &SHARED_GUARDED_DOCTOR_CLIENT
+        } else {
+            &SHARED_TEST_PROBE_CLIENT
+        };
+        return cache
+            .get_or_init(|| make_client(None, enforce_ssrf_guard))
             .clone();
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let root_store =
-        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    let mut builder = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .timeout(Duration::from_secs(4))
-        .user_agent("R3X-TLS-Doctor/1.3");
-    if let Some(px) = proxy_url {
-        let proxy = reqwest::Proxy::all(px).map_err(|e| e.to_string())?;
-        builder = builder.proxy(proxy);
-    }
-    builder.build().map_err(|e| e.to_string())
+    make_client(proxy_url, false)
 }
 
 pub struct DiagnosticContext {
@@ -222,7 +262,7 @@ impl NetworkDoctor {
     async fn check_internet_connectivity(&self, proxy_url: Option<&str>) -> DiagnosticResult {
         if self.ctx.connectivity_probe_addr.is_none()
             && let Some(px) = proxy_url
-            && let Ok(client) = build_doctor_http_client(Some(px))
+            && let Ok(client) = build_doctor_tls_client(Some(px), false)
         {
             return match client
                 .head("https://cp.cloudflare.com/generate_204")
@@ -316,7 +356,10 @@ impl NetworkDoctor {
                     DiagnosticResult {
                         check_id: DiagnosticCheckId::DnsResolution,
                         status: DiagnosticStatus::Passed,
-                        summary: format!("Resolved {host} to {}", resolved.join(", ")),
+                        summary: format!(
+                            "Resolved {host} via local OS resolver to {}",
+                            resolved.join(", ")
+                        ),
                         technical_details: format!("target={host}; ips={resolved:?}"),
                         suggested_actions: Vec::new(),
                         related_settings_section: Some("routing_dns".to_owned()),
@@ -404,14 +447,15 @@ impl NetworkDoctor {
             match &profile.security {
                 SecurityConfig::Tls(tls) => {
                     let sni = tls.sni.as_deref().unwrap_or(&profile.endpoint.host);
-                    if let Err(err) = validate_strict_sni_hostname(sni) {
+                    if let Err(err) = validate_strict_public_sni_hostname(sni) {
                         return DiagnosticResult {
                             check_id: DiagnosticCheckId::TlsConnectivity,
                             status: DiagnosticStatus::Failed,
                             summary: "Invalid TLS SNI hostname rejected".to_owned(),
                             technical_details: err.to_string(),
                             suggested_actions: vec![
-                                "Replace profile SNI with a valid RFC 1123 hostname".to_owned(),
+                                "Replace profile SNI with a valid RFC 1123 public hostname"
+                                    .to_owned(),
                             ],
                             related_settings_section: Some("servers".to_owned()),
                             duration_ms: None,
@@ -423,14 +467,15 @@ impl NetworkDoctor {
                     ))
                 }
                 SecurityConfig::Reality(r) => {
-                    if let Err(err) = validate_strict_sni_hostname(&r.sni) {
+                    if let Err(err) = validate_strict_public_sni_hostname(&r.sni) {
                         return DiagnosticResult {
                             check_id: DiagnosticCheckId::TlsConnectivity,
                             status: DiagnosticStatus::Failed,
                             summary: "Invalid REALITY SNI hostname rejected".to_owned(),
                             technical_details: err.to_string(),
                             suggested_actions: vec![
-                                "Replace profile SNI with a valid RFC 1123 hostname".to_owned(),
+                                "Replace profile SNI with a valid RFC 1123 public hostname"
+                                    .to_owned(),
                             ],
                             related_settings_section: Some("servers".to_owned()),
                             duration_ms: None,
@@ -459,13 +504,35 @@ impl NetworkDoctor {
             };
         };
 
+        let is_custom_probe = self.ctx.tls_probe_url.is_some();
+        if !is_custom_probe
+            && matches!(
+                self.ctx.engine.connection_state(),
+                ConnectionState::Connected
+            )
+            && proxy_url.is_none()
+        {
+            return DiagnosticResult {
+                check_id: DiagnosticCheckId::TlsConnectivity,
+                status: DiagnosticStatus::NotTested,
+                summary: "Skipped direct external TLS probe (active core has no local HTTP proxy)"
+                    .to_owned(),
+                technical_details: format!("probe={probe_url}; direct_fallback=disabled"),
+                suggested_actions: vec![
+                    "Use an HTTP/Mixed-capable core (Xray, sing-box, Mihomo) to run tunneled TLS checks".to_owned(),
+                ],
+                related_settings_section: Some("connection".to_owned()),
+                duration_ms: None,
+            };
+        }
+
         let effective_proxy = self
             .ctx
             .tls_probe_url
             .is_none()
             .then_some(proxy_url)
             .flatten();
-        let Ok(client) = build_doctor_http_client(effective_proxy) else {
+        let Ok(client) = build_doctor_tls_client(effective_proxy, !is_custom_probe) else {
             return DiagnosticResult {
                 check_id: DiagnosticCheckId::TlsConnectivity,
                 status: DiagnosticStatus::Failed,
@@ -1000,22 +1067,8 @@ impl NetworkDoctor {
     }
 }
 
-fn mask_non_doc_public_ip_token(tok: &str) -> Option<String> {
-    let stripped =
-        tok.trim_matches(|c: char| matches!(c, '[' | ']' | '\'' | '"' | ',' | ';' | ')'));
-    if stripped.is_empty()
-        || !stripped
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/'))
-    {
-        return None;
-    }
-    let (ip_part, prefix_part) = match stripped.split_once('/') {
-        Some((ip, pfx)) => (ip, Some(pfx)),
-        None => (stripped, None),
-    };
-    let ip: IpAddr = ip_part.parse().ok()?;
-    let keep = match ip {
+fn is_kept_diagnostic_ip(ip: IpAddr) -> bool {
+    match ip {
         IpAddr::V4(v4) => {
             v4.is_loopback()
                 || v4.is_private()
@@ -1032,27 +1085,68 @@ fn mask_non_doc_public_ip_token(tok: &str) -> Option<String> {
                 || v6.is_unicast_link_local()
                 || (v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
         }
-    };
-    if keep {
-        return None;
     }
-    let replacement = if prefix_part.is_some() {
-        "[REDACTED_CIDR]"
-    } else {
-        "[REDACTED_IP]"
-    };
-    Some(tok.replacen(stripped, replacement, 1))
+}
+
+fn mask_ip_or_hostport_span(span: &str) -> Option<String> {
+    if let Some((ip_part, pfx)) = span.split_once('/')
+        && !pfx.is_empty()
+        && pfx.len() <= 3
+        && pfx.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(ip) = ip_part.parse::<IpAddr>()
+    {
+        return (!is_kept_diagnostic_ip(ip)).then(|| "[REDACTED_CIDR]".to_owned());
+    }
+    if let Ok(ip) = span.parse::<IpAddr>() {
+        return (!is_kept_diagnostic_ip(ip)).then(|| "[REDACTED_IP]".to_owned());
+    }
+    if let Some((ip_part, port_part)) = span.rsplit_once(':')
+        && !port_part.is_empty()
+        && port_part.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(v4) = ip_part.parse::<Ipv4Addr>()
+    {
+        return (!is_kept_diagnostic_ip(IpAddr::V4(v4)))
+            .then(|| format!("[REDACTED_IP]:{port_part}"));
+    }
+    None
 }
 
 fn redact_public_ips_in_text(input: &str) -> String {
+    let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
-    for chunk in input.split_inclusive(' ') {
-        if let Some(masked) = mask_non_doc_public_ip_token(chunk.trim_end()) {
-            let trailing_ws = &chunk[chunk.trim_end().len()..];
-            out.push_str(&masked);
-            out.push_str(trailing_ws);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_hexdigit() {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                let c = bytes[j];
+                let is_cidr_slash = c == b'/'
+                    && j + 1 < bytes.len()
+                    && bytes[j + 1].is_ascii_digit()
+                    && !bytes[i..j].contains(&b'/');
+                if c.is_ascii_hexdigit() || c == b'.' || c == b':' || is_cidr_slash {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut end = j;
+            while end > i && matches!(bytes[end - 1], b'.' | b':' | b'/') {
+                end -= 1;
+            }
+            let cand = &input[i..end];
+            if let Some(masked) = mask_ip_or_hostport_span(cand) {
+                out.push_str(&masked);
+                out.push_str(&input[end..j]);
+            } else {
+                out.push_str(&input[i..j]);
+            }
+            i = j;
         } else {
-            out.push_str(chunk);
+            let ch = input[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
         }
     }
     out

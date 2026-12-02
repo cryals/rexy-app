@@ -19,10 +19,10 @@
 
 ```powershell
 # Cross-compile debug libr3x_app_lib.so on an external scratch drive & build APK:
-.\packaging\android\build-android.ps1 -TargetDir "E:\r3x-android-target"
+.\packaging\android\build-android.ps1 -TargetDir "$env:TEMP\r3x-android-target"
 
 # Or release build (configure signing env vars first):
-.\packaging\android\build-android.ps1 -TargetDir "E:\r3x-android-target" -Release
+.\packaging\android\build-android.ps1 -TargetDir "$env:TEMP\r3x-android-target" -Release
 ```
 
 === "Linux (Bash)"
@@ -48,5 +48,5 @@ Never commit `.keystore` or `.jks` secrets. `platform/android/app/build.gradle.k
   - `libsingbox.so` (official `sing-box` `1.14.7` Android ARM64 release binary): `83,223,512` bytes
   - `libtun2socks.so` (official `xjasonlyu/tun2socks` Linux ARM64 bridge binary): `11,010,174` bytes
 - **Android Release APK (`gradle assembleRelease` on Gradle `9.6.0` / AGP `8.9.1`):** `BUILD SUCCESSFUL in 1m 16s` (`47` tasks), producing `dist/r3x-1.2.0-android-arm64.apk` (`57,112,120` bytes, SHA-256 `fbb00366831ee5e4806e724135b8c0d4915aa48bb521e8d9a70b8349d68c7054`).
-- **Physical Device Verification (`Xiaomi MI MAX 2`, `arm64-v8a`, SDK `32`):** Verified soft keyboard IME modal lift (`insetsObserverView` + `WindowInsetsAnimation.Callback`), multi-protocol reachability probes, and live full-device `tun0` (`172.19.0.1/30`, MTU `1500`) browser traffic forwarding over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`, plus clean `tun0` and child-process teardown on disconnect.
+- **Physical Device Verification (`ARM64 Android handset`, `arm64-v8a`, SDK `32`):** Verified soft keyboard IME modal lift (`insetsObserverView` + `WindowInsetsAnimation.Callback`), multi-protocol reachability probes, and live full-device `tun0` (`172.19.0.1/30`, MTU `1500`) browser traffic forwarding over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`, plus clean `tun0` and child-process teardown on disconnect.
 - **Scope Caveat:** `arm64-v8a` native libraries are built and bundled by `packaging/android/build-android.ps1`; `x86_64` APK ABI slice remains unpopulated unless cross-compiled explicitly for `x86_64-linux-android`.

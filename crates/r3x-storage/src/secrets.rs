@@ -145,7 +145,10 @@ impl SecretStore for KeyringSecretStore {
 
     fn is_available(&self) -> bool {
         let _guard = self.lock.lock();
-        keyring::Entry::new(&self.service, "__r3x_probe__").is_ok()
+        let Ok(entry) = keyring::Entry::new(&self.service, "__r3x_probe__") else {
+            return false;
+        };
+        matches!(entry.get_password(), Ok(_) | Err(keyring::Error::NoEntry))
     }
 
     fn set_secret(&self, key: &str, value: &str) -> Result<(), R3xError> {

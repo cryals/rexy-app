@@ -225,6 +225,18 @@ fn terminate_android_tun_bridge(bootstrap: &AppBootstrap) {
     crate::android_jni::request_stop_vpn();
 }
 
+#[cfg(any(target_os = "android", test))]
+fn parse_android_tun_dns(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return ip.to_string();
+    }
+    if let Ok(sa) = trimmed.parse::<std::net::SocketAddr>() {
+        return sa.ip().to_string();
+    }
+    "1.1.1.1".to_owned()
+}
+
 fn active_local_proxy_url(bootstrap: &AppBootstrap) -> Option<String> {
     if !matches!(
         bootstrap.engine.connection_state(),
@@ -1658,11 +1670,7 @@ fn spawn_connect_flow(u: slint::Weak<MainWindow>, b: Arc<AppBootstrap>, ops: Arc
             )
         {
             let notify = crate::android_jni::vpn_state_notify();
-            let dns_param = if primary_dns.contains('.') && !primary_dns.contains('/') {
-                primary_dns.clone()
-            } else {
-                "1.1.1.1".to_owned()
-            };
+            let dns_param = parse_android_tun_dns(&primary_dns);
             let setup_res: Result<(), R3xError> = async {
                 let mut tun_fd = crate::android_jni::take_active_tun_fd();
                 if tun_fd.is_none() {
@@ -2337,7 +2345,21 @@ pub fn wire_all_callbacks(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) {
                 let connected =
                     matches!(b_bg.engine.connection_state(), ConnectionState::Connected);
 
-                let mut client_builder = reqwest::Client::builder().timeout(Duration::from_secs(6));
+                if connected && proxy_url.is_none() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = u_bg.upgrade() {
+                            let st = R3xAppState::get(&w);
+                            st.set_external_ip(b_bg.i18n.t("home.ip_not_checked").into());
+                            st.set_external_ip_location(b_bg.i18n.t("home.ip_socks_only").into());
+                            st.set_snackbar_message(b_bg.i18n.t("home.ip_socks_only").into());
+                        }
+                    });
+                    return;
+                }
+
+                let mut client_builder = reqwest::Client::builder()
+                    .https_only(true)
+                    .timeout(Duration::from_secs(6));
                 if let Some(ref px) = proxy_url
                     && let Ok(proxy) = reqwest::Proxy::all(px)
                 {
@@ -4405,7 +4427,7 @@ pub fn start_telemetry_timer(ui: &MainWindow, bootstrap: &Arc<AppBootstrap>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::clean_display_name;
+    use super::{clean_display_name, parse_android_tun_dns};
 
     #[test]
     fn clean_display_name_removes_flag_emoji_and_pipe_prefix() {
@@ -4421,6 +4443,21 @@ mod tests {
         assert_eq!(
             clean_display_name("\u{1F1F5}\u{1F1F1}"),
             "\u{1F1F5}\u{1F1F1}"
+        );
+    }
+
+    #[test]
+    fn parse_android_tun_dns_validates_ip_literals_and_falls_back_on_hostnames() {
+        assert_eq!(parse_android_tun_dns("8.8.8.8"), "8.8.8.8");
+        assert_eq!(parse_android_tun_dns("9.9.9.9:53"), "9.9.9.9");
+        assert_eq!(
+            parse_android_tun_dns("2606:4700:4700::1111"),
+            "2606:4700:4700::1111"
+        );
+        assert_eq!(parse_android_tun_dns("dns.google"), "1.1.1.1");
+        assert_eq!(
+            parse_android_tun_dns("https://cloudflare-dns.com/dns-query"),
+            "1.1.1.1"
         );
     }
 }

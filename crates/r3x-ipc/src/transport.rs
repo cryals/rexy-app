@@ -110,8 +110,20 @@ impl IpcServer {
             }
         }
         let name = address.into_name()?;
-        let listener = ListenerOptions::new()
-            .name(name)
+        let opts = ListenerOptions::new().name(name);
+        #[cfg(windows)]
+        let opts = {
+            use interprocess::os::windows::local_socket::ListenerOptionsExt;
+            use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+            let sd = SecurityDescriptor::deserialize(widestring::u16cstr!(
+                "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)"
+            ))
+            .map_err(|e| {
+                R3xError::Ipc(format!("failed constructing IPC security descriptor: {e}"))
+            })?;
+            opts.security_descriptor(sd)
+        };
+        let listener = opts
             .create_tokio()
             .map_err(|e| R3xError::Ipc(format!("failed binding IPC listener: {e}")))?;
 

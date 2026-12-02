@@ -58,7 +58,7 @@ jobs:
       - name: Install & compile Inno Setup installer (optional if available)
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y
+          choco install innosetup --version=6.7.1 --no-progress -y
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (Test-Path $iscc) {
             & $iscc packaging\windows\r3x-installer.iss

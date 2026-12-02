@@ -12,8 +12,8 @@
 
 Across Waves 1–4, **R3X (Rexy)** was designed, implemented, audited, benchmarked, packaged, and documented across two local Git repositories:
 
-1. **`D:\Rexy\rexy-app`** — 11-crate Rust `2024` Edition (`rustc 1.100.0`) workspace paired with a native **Slint `1.19`** (`Material 3 Expressive`) frontend (`r3x-app`), background IPC daemon (`r3x-daemon`), headless JSON CLI (`r3x`), Android Kotlin/`VpnService`/JNI host (`platform/android/`), packaging scripts (`packaging/`), fuzz targets (`fuzz/`), Criterion benchmarks, 8 GitHub Actions workflows (`.github/workflows/`), and full technical documentation (`docs/`).
-2. **`D:\Rexy\rexy-docs`** — Dual-portal **MkDocs Material** documentation site (`public/users/`, `public/developers/`, `landing/index.html`) with strict CI (`docs-ci.yml`) and GitHub Pages deployment (`deploy-docs.yml`).
+1. **`rexy-app`** — 11-crate Rust `2024` Edition (`rustc 1.100.0`) workspace paired with a native **Slint `1.19`** (`Material 3 Expressive`) frontend (`r3x-app`), background IPC daemon (`r3x-daemon`), headless JSON CLI (`r3x`), Android Kotlin/`VpnService`/JNI host (`platform/android/`), packaging scripts (`packaging/`), fuzz targets (`fuzz/`), Criterion benchmarks, 8 GitHub Actions workflows (`.github/workflows/`), and full technical documentation (`docs/`).
+2. **`rexy-docs`** — Dual-portal **MkDocs Material** documentation site (`public/users/`, `public/developers/`, `landing/index.html`) with strict CI (`docs-ci.yml`) and GitHub Pages deployment (`deploy-docs.yml`).
 
 No WebView, Electron, Tauri, HTML shell, ads, trackers, forced accounts, or telemetry opt-in traps exist anywhere in the codebase.
 
@@ -30,7 +30,7 @@ No WebView, Electron, Tauri, HTML shell, ads, trackers, forced accounts, or tele
 | `r3x-storage` | **Verified** (`3/3`) | Bundled SQLite WAL DB (`rusqlite`), forward-only migrations, startup `PRAGMA quick_check` quarantine recovery (`r3x.db.corrupt.<ts>`), fail-closed OS secret store (`Credential Manager`, `Secret Service`, `AndroidKeystoreBridge`) |
 | `r3x-ipc` | **Verified** (`2/2`) | Versioned length-prefixed JSON protocol (`<= 4 MiB`), Windows Named Pipes & Linux `0600` Unix Domain Sockets |
 | `r3x-engine` | **Verified** (`5/5`) | Async `tokio::sync::Mutex` single-flight engine, health-check readiness gate, `CancellationToken` cleanup, deterministic `CoreSelector`, bounded `LogHub` |
-| `r3x-profiles` | **Verified** (`7/7`) | Multi-format parser/exporter (`vless://`, `vmess://`, `trojan://`, `ss://`, `ssr://`, `hy2://`, `tuic://`, `anytls://`, `naive+*://`, `mieru://`, `juicity://`, `socks*://`, `http*://`, `ssh://`, `brook://`, Base64, Clash YAML via `serde-saphyr`, JSON, WG/AWG INI, `.ovpn`), city/flag country inference, untrusted header sanitization, QR SVG/PNG |
+| `r3x-profiles` | **Verified** (`7/7`) | Multi-format parser/exporter (`vless://`, `vmess://`, `trojan://`, `ss://`, `ssr://`, `hy2://`, `tuic://`, `anytls://`, `naive+*://`, `mieru://`, `juicity://`, `socks*://`, `http*://`, `ssh://`, `brook://`, Base64, Clash YAML via `serde_yaml_ng`, JSON, WG/AWG INI, `.ovpn`), city/flag country inference, untrusted header sanitization, QR SVG/PNG |
 | `r3x-cores` | **Verified** (`10/10`) | `CoreManager` (14 embedded manifests, bundled offline core discovery, SHA-256 verification & rollback), `SupervisedProcess` lifecycle, all 19 `CoreAdapter` implementations including `sing-box 1.14` schema + Android bridged `TUN` adaptation |
 | `r3x-network` | **Verified** (`2/2`) | Transactional OS proxy snapshot/restore, crash-recovery marker, `KillSwitchManager`, TUN & interface/port probes |
 | `r3x-diagnostics` | **Verified** (`2+4`) + **4 Benches** | `RoutingManager` + Xray/sing-box/Mihomo rule previews, `DnsManager` probes/leak check, 16-check `NetworkDoctor`, ICMP+TLS reachability probes, `TelemetryHub` (`/proc/{pid}/stat` + `sysinfo` normalized CPU/RSS + SVG path builders) |
@@ -61,7 +61,7 @@ No WebView, Electron, Tauri, HTML shell, ads, trackers, forced accounts, or tele
 | `build_area_path_3600` | `1.6210 ms` | **`1.7879 ms`** | `1.9453 ms` |
 | `preview_routing_100_rules` | `405.62 us` | **`425.94 us`** | `453.13 us` |
 
-### 3.3 Packaged Release Artifacts & Checksums (`D:\Rexy\rexy-app\dist\`)
+### 3.3 Packaged Release Artifacts & Checksums (`dist/`)
 
 | File | Exact Size (Bytes) | SHA-256 (`dist/SHA256SUMS.txt`) |
 |---|---|---|
@@ -79,7 +79,7 @@ No WebView, Electron, Tauri, HTML shell, ads, trackers, forced accounts, or tele
 - **`dist/r3x.exe --json diagnostics run`:** `1328.97 ms` (`exit=0`)
 - **`dist/cores/sing-box.exe check -c`:** `exit=0` on generated `sing-box 1.14` schema.
 - **Android Release NDK + Gradle (`build-android.ps1 -Release`):** Rust `1.100.0` `aarch64-linux-android` built `libr3x_app_lib.so` (`29,834,848` B in APK) in `9m 32s`, bundled `libxray.so` + `libsingbox.so` (`1.14.7`) + `libtun2socks.so`, and Gradle `assembleRelease` produced `r3x-1.2.0-android-arm64.apk` (`57,112,120` B) in `1m 16s`.
-- **Physical Device E2E (`Xiaomi MI MAX 2`, `arm64-v8a`, SDK `32`):** Verified IME soft-keyboard modal lifting, wrapped empty states, normalized `/proc/{pid}/stat` UI CPU% (`0.2%`), server ICMP/TLS reachability probes, and live full-device `tun0` VPN traffic over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`, with clean interface and child-process teardown.
+- **Physical Device E2E (`ARM64 Android handset`, `arm64-v8a`, SDK `32`):** Verified IME soft-keyboard modal lifting, wrapped empty states, normalized `/proc/{pid}/stat` UI CPU% (`0.2%`), server ICMP/TLS reachability probes, and live full-device `tun0` VPN traffic over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`, with clean interface and child-process teardown.
 
 ---
 
@@ -87,7 +87,7 @@ No WebView, Electron, Tauri, HTML shell, ads, trackers, forced accounts, or tele
 
 1. **Unexecuted Local Environments:** Live interactive GUI verification on physical **Linux Wayland/X11** compositors and local Windows **Inno Setup (`ISCC.exe`)** execution run through GitHub Actions CI workflows (`linux.yml`, `windows.yml`, `release.yml`).
 2. **Long-Horizon Endurance Profiling:** Upstream proxy binaries (`xray`, `sing-box`) are bundled and verified across config generation, local TCP probes, and physical Android device `TUN` sessions; multi-hour (`8h–24h`) continuous high-load tunnel endurance benchmarks remain outside automated local CI bounds.
-3. **Missing Initial Catalog File:** `PROXY-PROTOCOLS-AND-CORES.md` was absent from `D:\Rexy` during initial audit; protocol/adapter coverage follows `docs/PROTOCOL-SUPPORT.md`.
+3. **Missing Initial Catalog File:** `PROXY-PROTOCOLS-AND-CORES.md` was absent from `workspace root` during initial audit; protocol/adapter coverage follows `docs/PROTOCOL-SUPPORT.md`.
 
 ---
 

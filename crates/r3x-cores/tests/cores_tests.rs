@@ -818,6 +818,19 @@ async fn singbox_1_14_schema_uses_typed_dns_and_route_actions() {
     assert_eq!(bridged.local_socks_port, Some(fd_ctx.mixed_port));
     let bridged_json: Value = serde_json::from_str(&bridged.config_contents).expect("json");
     let bridged_inbounds = bridged_json["inbounds"].as_array().expect("inbounds");
+    assert_eq!(bridged_inbounds.len(), 1);
+    assert_eq!(bridged_inbounds[0]["type"], "mixed");
+
+    let mut fakeip_ctx = fd_ctx;
+    fakeip_ctx.dns.leak_protection = r3x_domain::DnsLeakProtectionMode::FakeIp;
+    let fakeip_preview =
+        SingBoxAdapter::render_config_preview(&fakeip_ctx).expect("fakeip preview");
+    let fakeip_json: Value = serde_json::from_str(&fakeip_preview).expect("json");
+    let dns_servers = fakeip_json["dns"]["servers"]
+        .as_array()
+        .expect("dns servers");
+    assert!(dns_servers.iter().any(|s| s["type"] == "fakeip"));
+    assert_eq!(fakeip_json["dns"]["rules"][0]["server"], "dns-fakeip");
     assert_eq!(bridged_inbounds[0]["type"], "mixed");
     assert!(bridged_inbounds.iter().all(|i| i["type"] != "tun"));
     assert_eq!(bridged_json["route"]["auto_detect_interface"], false);

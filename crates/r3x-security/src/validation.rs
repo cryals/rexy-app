@@ -186,6 +186,23 @@ pub fn validate_strict_sni_hostname(raw: &str) -> Result<&str, R3xError> {
     Ok(trimmed)
 }
 
+pub fn validate_strict_public_sni_hostname(raw: &str) -> Result<&str, R3xError> {
+    let trimmed = validate_strict_sni_hostname(raw)?;
+    if let Ok(ip) = trimmed.parse::<IpAddr>()
+        && is_forbidden_ip(ip)
+    {
+        return Err(R3xError::SecurityViolation(format!(
+            "refusing internal/private IP literal '{trimmed}' in TLS probe"
+        )));
+    }
+    if is_forbidden_host(trimmed) {
+        return Err(R3xError::SecurityViolation(format!(
+            "refusing forbidden internal hostname '{trimmed}' in TLS probe"
+        )));
+    }
+    Ok(trimmed)
+}
+
 #[must_use]
 pub fn sanitize_filename(raw: &str) -> String {
     let mut filtered: String = raw

@@ -1,6 +1,6 @@
 # CI/CD & Supply Chain Pipelines
 
-All GitHub Actions workflows live under `D:\Rexy\rexy-app\.github\workflows\`.
+All GitHub Actions workflows live under `.github/workflows/`.
 
 ## 1. Workflow Inventory
 
@@ -15,7 +15,7 @@ All GitHub Actions workflows live under `D:\Rexy\rexy-app\.github\workflows\`.
 | `.github/workflows/benchmarks.yml` | `push` on core/diag crates, `workflow_dispatch` | Executes `cargo bench -p r3x-diagnostics` Criterion microbenchmarks on Linux and Windows |
 | `.github/workflows/release.yml` | Tags `v*`, `workflow_dispatch` | Gates on workspace tests + `cargo-deny`, builds Windows/Linux release packages & checksums, creates a **draft** GitHub Release |
 
-## 2. Companion Documentation Pipelines (`D:\Rexy\rexy-docs`)
+## 2. Companion Documentation Pipelines (`rexy-docs`)
 
 - `.github/workflows/docs-ci.yml`: Validates `mkdocs build --strict` for both `user-portal/` and `dev-portal/`.
 - `.github/workflows/deploy-docs.yml`: Deploys unified GitHub Pages site (`/` landing hub, `/users/`, `/developers/`).

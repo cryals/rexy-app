@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -53,6 +54,22 @@ class R3xVpnService : VpnService() {
                 svc.teardownTunnel(dismissNotification = true)
                 svc.stopSelf()
             }
+        }
+
+        @JvmStatic
+        fun refreshNotification() {
+            val svc = activeInstance ?: return
+            val nm = svc.getSystemService(NotificationManager::class.java) ?: return
+            val status = if (lastPaused) "paused" else "connected"
+            if (status == "connected" && lastConnectedSinceMs <= 0L) {
+                return
+            }
+            val notif = if (lastPaused) {
+                svc.buildPausedNotification()
+            } else {
+                svc.buildActiveNotification()
+            }
+            runCatching { nm.notify(NOTIFICATION_ID, notif) }
         }
 
         @JvmStatic
@@ -176,12 +193,14 @@ class R3xVpnService : VpnService() {
         tunnelInterface?.runCatching { close() }
         tunnelInterface = null
 
+        val safeDns = dnsServer.trim().takeIf { InetAddresses.isNumericAddress(it) } ?: "1.1.1.1"
         val builder = Builder()
             .setSession("R3X")
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer(dnsServer)
             .setMtu(1500)
+        runCatching { builder.addDnsServer(safeDns) }
+            .onFailure { runCatching { builder.addDnsServer("1.1.1.1") } }
 
         // Capture IPv6 as well so dual-stack devices do not bypass the tunnel over IPv6.
         runCatching {
@@ -324,9 +343,27 @@ class R3xVpnService : VpnService() {
     }
 
     private fun buildActiveNotification(): Notification {
-        val title = lastServerName.ifBlank { getString(R.string.app_name) }
+        val showServer = R3xWidgetState.snapshot(this).showServerOnTile
+        val title = if (showServer && lastServerName.isNotBlank()) {
+            lastServerName
+        } else {
+            getString(R.string.app_name)
+        }
         val body = lastSpeedText.ifBlank { getString(R.string.vpn_notification_active) }
         val coreLabel = lastCoreName.ifBlank { "R3X" }
+
+        val publicFallback = if (!showServer) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.qs_tile_label))
+                .setContentText(getString(R.string.qs_state_connected))
+                .setSmallIcon(R.drawable.ic_stat_r3x)
+                .setColor(ACCENT_COLOR)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+        } else {
+            null
+        }
 
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -335,7 +372,7 @@ class R3xVpnService : VpnService() {
             .setSmallIcon(R.drawable.ic_stat_r3x)
             .setColor(ACCENT_COLOR)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(if (showServer) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppPendingIntent())
             .setOngoing(true)
@@ -354,6 +391,9 @@ class R3xVpnService : VpnService() {
                 ).build()
             )
 
+        if (publicFallback != null) {
+            builder.setPublicVersion(publicFallback)
+        }
         if (lastConnectedSinceMs > 0L) {
             builder.setUsesChronometer(true).setWhen(lastConnectedSinceMs)
         }
@@ -364,7 +404,12 @@ class R3xVpnService : VpnService() {
     }
 
     private fun buildPausedNotification(): Notification {
-        val server = lastServerName.ifBlank { getString(R.string.app_name) }
+        val showServer = R3xWidgetState.snapshot(this).showServerOnTile
+        val server = if (showServer && lastServerName.isNotBlank()) {
+            lastServerName
+        } else {
+            getString(R.string.vpn_notification_paused_sub)
+        }
         val resumeIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             putExtra(MainActivity.EXTRA_VPN_ACTION, "resume")
@@ -377,14 +422,27 @@ class R3xVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val publicFallback = if (!showServer) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("${getString(R.string.app_name)} · ${getString(R.string.vpn_notification_paused)}")
+                .setContentText(getString(R.string.vpn_notification_paused_sub))
+                .setSmallIcon(R.drawable.ic_stat_r3x)
+                .setColor(ACCENT_COLOR)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+        } else {
+            null
+        }
+
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("${getString(R.string.app_name)} · ${getString(R.string.vpn_notification_paused)}")
             .setContentText(server)
             .setSubText(getString(R.string.vpn_notification_paused_sub))
             .setSmallIcon(R.drawable.ic_stat_r3x)
             .setColor(ACCENT_COLOR)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(if (showServer) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppPendingIntent())
             .setOngoing(false)
@@ -402,6 +460,9 @@ class R3xVpnService : VpnService() {
                     serviceActionPendingIntent(1, ACTION_STOP)
                 ).build()
             )
-            .build()
+        if (publicFallback != null) {
+            builder.setPublicVersion(publicFallback)
+        }
+        return builder.build()
     }
 }

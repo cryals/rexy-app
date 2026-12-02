@@ -24,9 +24,24 @@ static JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)(?:^|([\s,;]))((?:PrivateKey|PresharedKey|Password|Secret|Token|Auth|Passphrase|obfs-password|Authorization)\s*[:=]\s*)([^\r\n,;]+)")
+    Regex::new(r"(?im)(?:^|([\s,;]))((?:uuid|private[-_]?key|preshared[-_]?key|pre_shared_key|psk|PrivateKey|PresharedKey|Password|Secret|Token|Auth|Passphrase|obfs-password|Authorization)\s*[:=]\s*)([^\r\n,;]+)")
         .unwrap_or_else(|_| unreachable!("static regex must compile"))
 });
+
+static URL_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(https?://)(?:[^/@\s]+@)?([A-Za-z0-9.\[\]:-]+)(/[^\s"'<>),;]*)"#)
+        .unwrap_or_else(|_| unreachable!("static regex must compile"))
+});
+
+#[must_use]
+pub fn redact_url_paths(input: &str) -> String {
+    if !input.contains("://") {
+        return input.to_owned();
+    }
+    URL_PATH_RE
+        .replace_all(input, "${1}${2}/[REDACTED]")
+        .into_owned()
+}
 
 static CLI_FLAG_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(--?(?:password|token|secret|passphrase|auth)(?:=|\s+))([^\s]+)")

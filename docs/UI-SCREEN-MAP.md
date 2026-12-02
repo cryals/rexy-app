@@ -1,6 +1,6 @@
 # R3X UI Screen & State Map
 
-All 60+ views, modal workflows, tabs, and states specified for R3X map natively onto Slint components under `D:\Rexy\rexy-app\ui\`.
+All 60+ views, modal workflows, tabs, and states specified for R3X map natively onto Slint components under `ui/`.
 
 | Area | Screen / State | Slint Implementation | Navigation / Trigger |
 |---|---|---|---|

@@ -5,7 +5,7 @@
 - **Phase 01 (Foundation):** Cargo Workspace (`r3x-domain`, `r3x-security`, `r3x-storage`, `r3x-ipc`, `r3x-engine`), SQLite schema v1 + corruption recovery, Argon2id + XChaCha20-Poly1305 encrypted backups, platform secret store, versioned token-authenticated IPC, central redacted `LogHub`.
 - **Phase 02 (Design System):** Native Slint R3X Material 3 Expressive UI kit (`R3xPalette`, `R3xMetrics`, `R3xTypography`, `R3xIcons`, `R3xFlags`, `R3xThemeController` with System/Light/Dark/AMOLED, `ConnectionHeroButton` 12-lobe morph, `ConnectedSegmentedGroup`, `StackedListItem`, `TrafficAreaChart`), adaptive desktop/mobile shell, EN/RU localization, headless UI tests.
 - **Phase 03 (Engine):** 10-state typed connection FSM, single-flight concurrency lock, `CancellationToken`, mandatory `health_check()` gate before `Connected`, `CoreAdapter` contract, `CoreSelector` priority hierarchy.
-- **Docs (`D:\Rexy\rexy-docs`):** Dual-portal MkDocs Material site (`user-portal/` + `dev-portal/` + `landing/`) and GitHub Actions deployment workflows.
+- **Docs (`rexy-docs`):** Dual-portal MkDocs Material site (`user-portal/` + `dev-portal/` + `landing/`) and GitHub Actions deployment workflows.
 
 ## Wave 2 — Subscriptions, Primary Cores, Desktop Networking, Daemon & CLI (Phases 04–06)
 - `r3x-subscriptions` & `r3x-profiles`: URI parsers (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `tuic://`, `wg://`, `amnezia://`, etc.), Base64, Clash/Mihomo YAML (`serde_yaml_ng`), sing-box/Xray JSON, metadata headers, deduplication, QR decode/encode.

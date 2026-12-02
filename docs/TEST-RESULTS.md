@@ -3,7 +3,7 @@
 ## v1.2.0 Final Verification (2026-12-02, Windows `x86_64` MSVC & Android `arm64-v8a`, Rust `1.100.0`)
 
 - **Workspace Test Total:** **51 passed, 0 failed, 0 ignored** across all 11 workspace crates.
-- **Physical Mobile E2E Verification:** Verified on **Xiaomi MI MAX 2** (`arm64-v8a`, Android API `32`): IME keyboard modal lifting, i18n reactivity, server ICMP/TLS/TCP reachability probes, and live full-device `tun0` forwarding over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`.
+- **Physical Mobile E2E Verification:** Verified on **ARM64 Android handset** (`arm64-v8a`, Android API `32`): IME keyboard modal lifting, i18n reactivity, server ICMP/TLS/TCP reachability probes, and live full-device `tun0` forwarding over both `Xray-core` (`libxray.so`) and `sing-box` (`libsingbox.so`) + `libtun2socks.so`.
 
 ### 1. Automated Quality, Security & Compliance Gates
 
@@ -14,7 +14,7 @@
 | Supply Chain & Licenses | `cargo deny check licenses bans sources` | **Passed** (`exit=0`) | `bans ok, licenses ok, sources ok` |
 | Vulnerability Audit | `cargo audit` | **Passed** (`exit=0`) | Scanned `754` deps against `1,594` advisories: **`0` vulnerabilities**, `8` allowed upstream `unmaintained` warnings |
 | Fuzz Harnesses | `cargo check --manifest-path fuzz/Cargo.toml` | **Passed** (`exit=0`, `51.20s`) | Checked `fuzz_uri_parser`, `fuzz_import_payload`, `fuzz_redactor`, `fuzz_ipc_frame` (`E:\r3x-check-target`, cleaned) |
-| Dual-Portal MkDocs | `D:\Rexy\rexy-docs\.\scripts\build-all.ps1` | **Passed & Live** | Built `public/users` (`4.13s`) and `public/developers` (`0.67s`) under `--strict`; pushed (`7708af4`), deployed to GitHub Pages (`HTTP 200` on `/`, `/users/`, `/developers/`) |
+| Dual-Portal MkDocs | `rexy-docs/scripts/build-all.ps1` | **Passed & Live** | Built `public/users` (`4.13s`) and `public/developers` (`0.67s`) under `--strict`; pushed (`7708af4`), deployed to GitHub Pages (`HTTP 200` on `/`, `/users/`, `/developers/`) |
 
 ### 2. Per-Crate Test Breakdown (`cargo test --workspace --locked`)
 
@@ -42,7 +42,7 @@
 | Release CLI & `sing-box` Config Smoke | `dist/r3x.exe --json` & `dist/cores/sing-box.exe check -c` | `version` (`344.22 ms`), `cores list` (`206.82 ms`), `diagnostics run` (`1328.97 ms`) exited `0`; `sing-box check -c` exited `0` |
 | Windows Desktop UI Verification | `r3x-app.exe` interactive capture (`960x700` & default) | Verified Kazakh (`kk`) live switching across titlebar/sidebar/tagline, unclipped Routing & Diagnostics scrollviews, normalized UI CPU% (`0.2%`), `#7C4DFF` `on_primary` contrast, Light `System` swatch contrast |
 | Android ARM64 NDK + Release APK | `packaging/android/build-android.ps1 -Release` | `libr3x_app_lib.so` (`9m 32s`, `29,834,848 B` in APK) + bundled `libxray.so`, `libsingbox.so` (`1.14.7`), `libtun2socks.so`; Gradle `assembleRelease` in `1m 16s` -> `r3x-1.2.0-android-arm64.apk` (`57,112,120 B`) |
-| Android Physical Device E2E | Xiaomi MI MAX 2 (`arm64-v8a`, SDK `32`) | Verified keyboard IME modal lift, wrapped `EmptyStateView`, single-plus subscription button, `/proc/{pid}/stat` CPU% (`0.2%`), ICMP/TLS reachability probes, live full-device `tun0` VPN traffic over `Xray-core` & `sing-box` + `libtun2socks.so`, and clean disconnect |
+| Android Physical Device E2E | ARM64 Android handset (`arm64-v8a`, SDK `32`) | Verified keyboard IME modal lift, wrapped `EmptyStateView`, single-plus subscription button, `/proc/{pid}/stat` CPU% (`0.2%`), ICMP/TLS reachability probes, live full-device `tun0` VPN traffic over `Xray-core` & `sing-box` + `libtun2socks.so`, and clean disconnect |
 
 ### 4. Explicitly Unexecuted Checks
 

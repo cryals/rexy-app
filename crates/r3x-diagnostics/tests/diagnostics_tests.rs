@@ -6,9 +6,10 @@ use r3x_diagnostics::{
     validate_rule,
 };
 use r3x_domain::{
-    AppSettings, CoreId, DiagnosticCheckId, DnsConfig, DnsLeakProtectionMode, DnsMode, DnsResolver,
-    Profile, ProfileSource, ProtocolConfig, ProtocolType, RedactedSecret, RoutingRule, RuleAction,
-    RuleMatcher, SecurityConfig, TimeRange, TrafficSample, TransportConfig,
+    AppSettings, CoreId, DiagnosticCheckId, DiagnosticReport, DiagnosticResult, DiagnosticStatus,
+    DnsConfig, DnsLeakProtectionMode, DnsMode, DnsResolver, Profile, ProfileSource, ProtocolConfig,
+    ProtocolType, RedactedSecret, RoutingRule, RuleAction, RuleMatcher, SecurityConfig, TimeRange,
+    TrafficSample, TransportConfig,
 };
 use r3x_engine::{EngineConfig, LogHub, R3xEngine};
 use r3x_storage::R3xDatabase;
@@ -172,6 +173,30 @@ async fn network_doctor_executes_all_16_checks_and_redacts_export() {
 
     let json_report = export_redacted_report(&report);
     assert!(!json_report.contains(secret_token));
+
+    let synthetic = DiagnosticReport {
+        generated_at: chrono::Utc::now(),
+        platform: "test".to_owned(),
+        app_version: "1.3.0".to_owned(),
+        results: vec![DiagnosticResult {
+            check_id: DiagnosticCheckId::DnsLeaks,
+            status: DiagnosticStatus::Passed,
+            summary: r#"os_dns_servers=["8.8.8.8", "1.1.1.1"]; target=8.8.4.4:8443"#.to_owned(),
+            technical_details:
+                "url=https://8.8.4.4:443; ips=[\"2001:4860:4860::8888\", \"198.51.100.5\"]"
+                    .to_owned(),
+            suggested_actions: Vec::new(),
+            related_settings_section: None,
+            duration_ms: None,
+        }],
+    };
+    let clean_syn = export_redacted_report(&synthetic);
+    assert!(!clean_syn.contains("8.8.8.8"));
+    assert!(!clean_syn.contains("8.8.4.4"));
+    assert!(!clean_syn.contains("2001:4860:4860::8888"));
+    assert!(clean_syn.contains("1.1.1.1"));
+    assert!(clean_syn.contains("198.51.100.5"));
+    assert!(clean_syn.contains("[REDACTED_IP]"));
 }
 
 #[tokio::test]

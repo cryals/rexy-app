@@ -194,7 +194,8 @@ impl SubscriptionManager {
             Ok(updated) => Ok(updated),
             Err(err) => {
                 sub.status = SubscriptionStatus::Error;
-                sub.last_error = Some(Redactor::redact_str(&err.to_string()));
+                let cleaned = r3x_security::redact_url_paths(&err.to_string());
+                sub.last_error = Some(Redactor::redact_str(&cleaned));
                 let _ = self.db.upsert_subscription(&sub);
                 Err(err)
             }
@@ -246,7 +247,8 @@ impl SubscriptionManager {
             Err(err) => {
                 // Never overwrite last working profiles on refresh error.
                 sub.status = SubscriptionStatus::Error;
-                sub.last_error = Some(Redactor::redact_str(&err.to_string()));
+                let cleaned = r3x_security::redact_url_paths(&err.to_string());
+                sub.last_error = Some(Redactor::redact_str(&cleaned));
                 sub.updated_at = Utc::now();
                 let _ = self.db.upsert_subscription(&sub);
                 Err(err)
@@ -266,9 +268,9 @@ impl SubscriptionManager {
         R3xError,
     > {
         let mut resp = self.client.get(url).send().await.map_err(|e| {
-            R3xError::Network(Redactor::redact_str(&format!(
-                "subscription request failed: {e}"
-            )))
+            let cleaned =
+                r3x_security::redact_url_paths(&format!("subscription request failed: {e}"));
+            R3xError::Network(Redactor::redact_str(&cleaned))
         })?;
 
         if let Some(remote_sa) = resp.remote_addr()
@@ -306,9 +308,9 @@ impl SubscriptionManager {
         let headers = parse_subscription_headers(resp.headers());
         let mut body = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            R3xError::Network(Redactor::redact_str(&format!(
-                "failed reading subscription body: {e}"
-            )))
+            let cleaned =
+                r3x_security::redact_url_paths(&format!("failed reading subscription body: {e}"));
+            R3xError::Network(Redactor::redact_str(&cleaned))
         })? {
             if body.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
                 return Err(R3xError::Validation(format!(

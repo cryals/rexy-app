@@ -372,6 +372,14 @@ impl MihomoAdapter {
         ctx: &CoreConfigContext,
         controller_secret: &str,
     ) -> Result<(String, String), R3xError> {
+        Self::build_yaml_bundle_with_profile(ctx, &ctx.profile, controller_secret)
+    }
+
+    fn build_yaml_bundle_with_profile(
+        ctx: &CoreConfigContext,
+        profile: &Profile,
+        controller_secret: &str,
+    ) -> Result<(String, String), R3xError> {
         let mut root = Mapping::new();
         root.insert(
             Value::String("mixed-port".to_owned()),
@@ -463,7 +471,7 @@ impl MihomoAdapter {
 
         root.insert(
             Value::String("proxies".to_owned()),
-            Value::Sequence(vec![Value::Mapping(Self::build_proxy_map(&ctx.profile)?)]),
+            Value::Sequence(vec![Value::Mapping(Self::build_proxy_map(profile)?)]),
         );
 
         let mut group = Mapping::new();
@@ -493,9 +501,20 @@ impl MihomoAdapter {
         Ok((yaml, controller))
     }
 
-    /// Renders Mihomo YAML config purely in memory with redacted runtime API secret.
+    /// Renders Mihomo YAML config purely in memory with scrubbed proxy credentials and API secret.
     pub fn render_config_preview(ctx: &CoreConfigContext) -> Result<String, R3xError> {
-        let (yaml, _) = Self::build_yaml_bundle(ctx, "***REDACTED***")?;
+        let mut scrubbed = ctx.profile.clone();
+        let red = r3x_domain::RedactedSecret::new("***REDACTED***");
+        if scrubbed.auth.inline_secret.is_some() {
+            scrubbed.auth.inline_secret = Some(red.clone());
+        }
+        if scrubbed.auth.secondary_secret.is_some() {
+            scrubbed.auth.secondary_secret = Some(red.clone());
+        }
+        if scrubbed.auth.preshared_secret.is_some() {
+            scrubbed.auth.preshared_secret = Some(red);
+        }
+        let (yaml, _) = Self::build_yaml_bundle_with_profile(ctx, &scrubbed, "***REDACTED***")?;
         Ok(yaml)
     }
 }

@@ -6,7 +6,7 @@ R3X parses subscriptions, local configs, clipboard imports, and QR images defens
 
 - **Individual & multi-line URIs (`uri.rs`):** `vless://`, `vmess://` (base64 JSON & AEAD), `trojan://`, `ss://` (SIP002 & legacy base64), `ssr://`, `hy2://` / `hysteria2://`, `hysteria://`, `tuic://`, `anytls://`, `naive+https://` / `naive+quic://`, `mieru://`, `juicity://`, `socks5://` / `socks://` / `socks4://` / `socks4a://`, `http://` / `https://`, `ssh://`, `brook://`.
 - **Base64 Subscription Payloads (`formats.rs`):** Standard & URL-safe base64 decoding up to bounded limits.
-- **Clash / Mihomo YAML (`formats.rs`):** Parsed safely via `serde-saphyr` (not deprecated `serde_yaml`).
+- **Clash / Mihomo YAML (`formats.rs`):** Parsed safely via `serde_yaml_ng` (not deprecated `serde_yaml`).
 - **sing-box & Xray JSON (`formats.rs`):** Inbound/outbound JSON extraction.
 - **WireGuard & AmneziaWG INI (`formats.rs`):** `[Interface]` + `[Peer]` including `Jc`, `Jmin`, `Jmax`, `S1..S4`, `H1..H4`, `I1..I5`.
 - **OpenVPN (`.ovpn`):** Remote host, port, proto, cipher/auth extraction into `ProtocolType::OpenVpn`.

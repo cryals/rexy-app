@@ -560,6 +560,8 @@ impl CoreAdapter for BrookAdapter {
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .to_path_buf();
+            // Upstream `brook client` CLI accepts credentials exclusively via `--password`;
+            // runtime log capture scrubs `--password` arguments before persisting entries.
             let args = vec![
                 "client".to_owned(),
                 "--server".to_owned(),

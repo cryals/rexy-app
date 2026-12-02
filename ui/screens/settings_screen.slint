@@ -559,7 +559,7 @@ export component SettingsScreen {
 
                         R3xSwitchRow {
                             position: StackPosition.only;
-                            title: "Kill Switch Guard";
+                            title: R3xI18n.t("settings.kill_switch_title");
                             subtitle: R3xAppState.is_android ? (R3xI18n.t("settings.kill_switch_android_sub")) : (R3xI18n.t("settings.kill_switch_sub"));
                             checked: R3xAppState.kill_switch;
                             toggled(v) => { R3xAppState.toggle_setting("kill_switch", v); }

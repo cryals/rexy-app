@@ -71,22 +71,48 @@ pub struct Subscription {
     pub updated_at: DateTime<Utc>,
 }
 
+fn mask_url_literal(raw_url: &str) -> Option<String> {
+    let (scheme, rest) = raw_url.split_once("://")?;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host_part = &rest[..host_end];
+    let masked_host = if let Some((_creds, after_at)) = host_part.split_once('@') {
+        format!("{scheme}://[REDACTED]@{after_at}")
+    } else {
+        format!("{scheme}://{host_part}")
+    };
+    Some(format!("{masked_host}/[REDACTED]"))
+}
+
+fn mask_urls_in_text(input: &str) -> String {
+    if !input.contains("://") {
+        return input.to_owned();
+    }
+    input
+        .split(' ')
+        .map(|tok| {
+            let trimmed =
+                tok.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | '"' | '\''));
+            if let Some(masked) = mask_url_literal(trimmed) {
+                tok.replacen(trimmed, &masked, 1)
+            } else {
+                tok.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Subscription {
     #[must_use]
     pub fn redacted_summary(&self) -> Self {
         let mut out = self.clone();
         if let SubscriptionImportSource::RemoteUrl { ref mut url } = out.source
-            && let Some(scheme_host) = url.split_once("://").map(|(s, r)| {
-                let host_end = r.find(['/', '?', '#']).unwrap_or(r.len());
-                format!("{s}://{}", &r[..host_end])
-            })
+            && let Some(masked) = mask_url_literal(url)
         {
-            let masked_host = if let Some((_creds, after_at)) = scheme_host.split_once('@') {
-                format!("https://[REDACTED]@{after_at}")
-            } else {
-                scheme_host
-            };
-            *url = format!("{masked_host}/[REDACTED]");
+            *url = masked;
+        }
+        if let Some(ref mut last_err) = out.last_error {
+            *last_err = mask_urls_in_text(last_err);
         }
         out
     }
